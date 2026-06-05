@@ -1,0 +1,41 @@
+# ==========================================
+# 1. Ignore ALL folders 
+# (Covers datasets, outputs, hierarchies, venv, etc.)
+# ==========================================
+*/
+!.git/
+
+# ==========================================
+# 2. Ignore ALL graphic/image files
+# ==========================================
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.gif
+*.tiff
+
+# ==========================================
+# 3. Ignore ALL CSV datasets
+# ==========================================
+*.csv
+
+# ==========================================
+# 4. Ignore AI model weights 
+# (In case they are downloaded to the root directory)
+# ==========================================
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# ==========================================
+# 5. Ignore Python cache & OS junk
+# ==========================================
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

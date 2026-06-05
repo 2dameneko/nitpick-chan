@@ -1,0 +1,22 @@
+# Core Deep Learning
+numpy
+
+# Training Script Dependencies
+transformers<=4.52
+bitsandbytes
+opencv-python
+pandas
+tqdm
+
+# Scoring Script Dependencies
+imscore
+Pillow
+jenkspy
+scikit-learn
+matplotlib
+seaborn
+
+# Hugging Face / Transformers Internal Dependencies
+einops
+sentencepiece
+protobuf
