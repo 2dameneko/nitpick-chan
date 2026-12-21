@@ -1,0 +1,9 @@
+{
+  "normalization": "zscore",
+  "weights": {
+    "ava_clip": 1.0,
+    "laion": 1.0,
+    "ava_siglip": 1.0,
+    "neko_pickscore": 1.0
+  }
+}

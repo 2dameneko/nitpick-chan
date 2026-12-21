@@ -1,0 +1,132 @@
+models:
+  pickscore:
+    class: PickScorer
+    repo: RE-N-Y/pickscore
+    multimodal: true
+    default_weight: 1.0
+  hpsv2:
+    class: HPSv2
+    repo: RE-N-Y/hpsv21
+    multimodal: true
+    default_weight: 0.95
+  mps:
+    class: MPS
+    repo: RE-N-Y/mpsv1
+    multimodal: true
+    default_weight: 0.90
+  imreward:
+    class: ImageReward
+    repo: RE-N-Y/ImageReward
+    multimodal: true
+    default_weight: 0.80
+  siglip_pref:
+    class: SiglipPreferenceScorer
+    repo: RE-N-Y/pickscore-siglip
+    multimodal: true
+    default_weight: 1.0
+  clip_pref:
+    class: CLIPScore
+    repo: RE-N-Y/pickscore-clip
+    multimodal: true
+    default_weight: 1.0
+  cyclereward:
+    class: CycleReward
+    repo: NagaSaiAbhinay/CycleReward-Combo
+    multimodal: true
+    default_weight: 0.85
+  laion:
+    class: LAIONAestheticScorer
+    repo: RE-N-Y/laion-aesthetic
+    multimodal: false
+    default_weight: 0.70
+  shadow:
+    class: ShadowAesthetic
+    repo: RE-N-Y/aesthetic-shadow-v2
+    multimodal: false
+    default_weight: 0.75
+  ava_clip:
+    class: CLIPAestheticScorer
+    repo: RE-N-Y/ava-rating-clip-sampled-True
+    multimodal: false
+    default_weight: 0.72
+  ava_siglip:
+    class: SiglipAestheticScorer
+    repo: RE-N-Y/ava-rating-siglip-sampled-True
+    multimodal: false
+    default_weight: 0.72
+  ava_dinov2:
+    class: Dinov2AestheticScorer
+    repo: RE-N-Y/ava-rating-dinov2-sampled-True
+    multimodal: false
+    default_weight: 0.72
+  imreward_siglip:
+    class: SiglipAestheticScorer
+    repo: RE-N-Y/imreward-fidelity_rating-siglip
+    multimodal: false
+    default_weight: 0.80
+  imreward_clip:
+    class: CLIPAestheticScorer
+    repo: RE-N-Y/imreward-fidelity_rating-clip
+    multimodal: false
+    default_weight: 0.80
+  imreward_dinov2:
+    class: Dinov2AestheticScorer
+    repo: RE-N-Y/imreward-fidelity_rating-dinov2
+    multimodal: false
+    default_weight: 0.80
+  neko_pickscore:
+    class: CustomPickScorer
+    repo: 2dameneko/neko-pickscore
+    multimodal: true
+    default_weight: 1.0
+  evalmuse:
+    class: EvalMuse
+    repo: RE-N-Y/evalmuse
+    multimodal: true
+    default_weight: 0.8
+  hpsv3:
+    class: HPSv3
+    repo: RE-N-Y/hpsv3
+    multimodal: true
+    default_weight: 0.9
+    dtype: float16
+  imreward_overall_siglip:
+    class: SiglipAestheticScorer
+    repo: RE-N-Y/imreward-overall_rating-siglip
+    multimodal: false
+    default_weight: 0.8
+  imreward_overall_clip:
+    class: CLIPAestheticScorer
+    repo: RE-N-Y/imreward-overall_rating-clip
+    multimodal: false
+    default_weight: 0.8
+  imreward_overall_dinov2:
+    class: Dinov2AestheticScorer
+    repo: RE-N-Y/imreward-overall_rating-dinov2
+    multimodal: false
+    default_weight: 0.8
+  ava_clip_unsampled:
+    class: CLIPAestheticScorer
+    repo: RE-N-Y/ava-rating-clip-sampled-False
+    multimodal: false
+    default_weight: 0.72
+  ava_siglip_unsampled:
+    class: SiglipAestheticScorer
+    repo: RE-N-Y/ava-rating-siglip-sampled-False
+    multimodal: false
+    default_weight: 0.72
+  ava_dinov2_unsampled:
+    class: Dinov2AestheticScorer
+    repo: RE-N-Y/ava-rating-dinov2-sampled-False
+    multimodal: false
+    default_weight: 0.72
+
+presets:
+  fast: [pickscore, hpsv2, laion]
+  balanced: [pickscore, hpsv2, mps, imreward, laion]
+  comprehensive: [pickscore, hpsv2, mps, imreward, laion, siglip_pref, shadow, ava_dinov2, imreward_dinov2]
+  aesthetic: [laion, shadow, ava_clip, ava_siglip, ava_dinov2, imreward_siglip, imreward_clip, imreward_dinov2]
+  preference: [pickscore, hpsv2, mps, imreward, siglip_pref, clip_pref, cyclereward]
+  all: [pickscore, hpsv2, mps, imreward, siglip_pref, clip_pref, cyclereward, laion, shadow, ava_clip, ava_siglip, ava_dinov2, imreward_siglip, imreward_clip, imreward_dinov2]
+  ensemble_top4: [ava_clip, laion, ava_siglip, neko_pickscore]
+  ensemble_top5: [ava_clip_unsampled, laion, ava_siglip_unsampled, neko_pickscore, ava_dinov2_unsampled]

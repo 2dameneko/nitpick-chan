@@ -1,0 +1,72 @@
+# ==========================================
+# 1. Ignore ALL folders 
+# (Covers datasets, outputs, hierarchies, venv, etc.)
+# ==========================================
+*/
+!.git/
+!tests/
+!tests/**
+!nitpick_chan/
+!nitpick_chan/**
+!standalone/
+!standalone/**
+
+# ==========================================
+# 2. Ignore ALL graphic/image files
+# ==========================================
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.bmp
+*.gif
+*.tiff
+
+# ==========================================
+# 3. Ignore ALL CSV datasets
+# ==========================================
+*.csv
+
+# ==========================================
+# 4. Ignore AI model weights 
+# (In case they are downloaded to the root directory)
+# ==========================================
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# ==========================================
+# 5. Ignore Python cache & OS junk
+# ==========================================
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.json
+htmlcov/
+
+# Local-only planning/results notes (never committed)
+PLAN.md
+
+# Local-only convenience wrappers (aesthetic/ensemble_top4/ensemble_top5/
+# neko_muon_2d, install and train wrappers are the tracked set)
+/score_by_neko_adam.bat
+/score_by_neko_muon.bat
+/score_by_neko_muon_2a.bat
+/score_by_neko_muon_2c.bat
+/score_by_neko_muon_old.bat
+/scoreby_by_neko_pickcore.bat
+/score_by_ava_siglip.bat
+/start_all.bat
+/start_ava_siglip.bat
+/start_bal.bat
+/start_comp.bat
+/start_pickscore.bat
+/start_pref.bat

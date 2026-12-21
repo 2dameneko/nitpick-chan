@@ -1,0 +1,48 @@
+[project]
+name = "nitpick-chan"
+version = "0.2.0"
+description = "Personalized aesthetic image scorer toolkit (dataset pairs, PickScore training with AdamW/Muon, batch scoring, evaluation/calibration)"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+dependencies = [
+    "torch>=2.14",
+    "torchvision>=0.29",
+    "numpy>=2.5",
+    "transformers>=4.53,<5",
+    "tokenizers>=0.21",
+    "huggingface-hub>=0.36",
+    "bitsandbytes>=0.51",
+    "pytorch_optimizer>=4.1",
+    "tensorboard>=2.22",
+    "triton-windows>=3.9; sys_platform == 'win32'",
+    "opencv-python>=5.1",
+    "pandas>=2.3",
+    "tqdm>=4.70",
+    "imscore>=0.0.11",
+    "open-clip-torch>=4.3",
+    "Pillow>=12.3",
+    "jenkspy>=0.4",
+    "scikit-learn>=1.7",
+    "scipy>=1.18",
+    "matplotlib>=3.10",
+    "seaborn>=0.13",
+    "pyarrow>=25.0",
+    "pyyaml>=6.0",
+    "einops>=0.8",
+    "sentencepiece>=0.2",
+    "protobuf>=7.37",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2",
+    "pytest-cov>=7.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["nitpick_chan"]
+omit = ["*/venv/*", "*/.venv/*"]

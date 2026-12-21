@@ -1,0 +1,36 @@
+# Core Deep Learning
+# torch/torchvision are installed separately by install_deps.py with CUDA wheels
+numpy>=2.5.5
+
+# Training Script Dependencies
+transformers==4.53.3
+tokenizers==0.21.4
+huggingface-hub==0.36.2
+bitsandbytes==0.51.0
+pytorch_optimizer==4.1.1
+tensorboard==2.22.0
+triton-windows==3.9.0.post30; sys_platform == "win32"
+opencv-python==5.1.0.95
+pandas==2.3.3
+tqdm==4.70.2
+
+# Scoring Script Dependencies
+imscore==0.0.11
+open-clip-torch==4.3.0
+Pillow==12.3.0
+jenkspy==0.4.1
+scikit-learn==1.7.2
+scipy==1.18.1
+matplotlib==3.10.9
+seaborn==0.13.2
+pyarrow==25.0.1
+pyyaml==6.0.5
+
+# Hugging Face / Transformers Internal Dependencies
+einops==0.8.2
+sentencepiece==0.2.3
+protobuf==7.37.1
+
+# Testing
+pytest==9.2.0
+pytest-cov==7.1.0
