@@ -381,8 +381,13 @@ def load_model(
     model = _from_pretrained_with_fallback(cls, repo, kwargs)
     # Cast before moving to GPU: wrappers that ignore torch_dtype would otherwise
     # allocate the fp32 copy in VRAM and a second reduced-precision copy on top.
-    if dtype != torch.float32 and next(model.parameters()).dtype != dtype:
-        model = model.to(dtype=dtype)
+    if dtype != torch.float32:
+        inner = getattr(model, "model", None)
+        params = list(model.parameters()) if hasattr(model, "parameters") else (
+            list(inner.parameters()) if inner is not None and hasattr(inner, "parameters") else []
+        )
+        if params and params[0].dtype != dtype:
+            model = model.to(dtype=dtype)
     model = model.to(device)
     if dtype == torch.bfloat16:
         _enable_fp32_score_output(model)
