@@ -7,6 +7,14 @@ from typing import Iterable, List, Optional, Tuple
 
 import numpy as np
 
+# Effective method of the most recent compute_boundaries call (jenks may fall back
+# to percentile when jenkspy is unavailable); reported alongside requested method.
+_LAST_EFFECTIVE_METHOD = None
+
+
+def clustering_effective_method() -> Optional[str]:
+    return _LAST_EFFECTIVE_METHOD
+
 
 def _finite(scores: Iterable[float]) -> np.ndarray:
     arr = np.asarray(list(scores), dtype=float)
@@ -46,14 +54,36 @@ def equal_width_breaks(data: np.ndarray, n_classes: int) -> np.ndarray:
 
 
 def jenks_breaks(data: np.ndarray, n_classes: int) -> np.ndarray:
-    data = np.asarray(data, dtype=float)
+    """Return monotone thresholds separating Jenks classes.
+
+    jenkspy returns inclusive upper bounds of each class (e.g. [1, 2, 101] for
+    [1, 2, 100, 101] with 2 classes). Those are class maxima, not cut points:
+    assigning with searchsorted(side="right") would push a value equal to an
+    internal bound into the next tier. Convert each internal upper bound into a
+    midpoint between it and the next unique observed value, so the returned
+    array has the same contract as kmeans/gmm/percentile thresholds:
+    [min, threshold_1, ..., threshold_{n-1}, max].
+    """
+    data = np.asarray(data, dtype=np.float64)
     if data.size == 0:
         return np.array([])
+    if n_classes <= 1:
+        return np.array([data.min(), data.max()])
     try:
         import jenkspy
-        return np.asarray(jenkspy.jenks_breaks(data, n_classes), dtype=float)
-    except Exception:
+    except ImportError:
+        print("[Warn] jenkspy unavailable; using percentile", file=sys.stderr)
         return percentile_breaks(data, n_classes)
+    raw = np.asarray(jenkspy.jenks_breaks(data, n_classes), dtype=np.float64)
+    values = np.unique(data)
+    upper = raw[1:-1]
+    next_idx = np.searchsorted(values, upper, side="right")
+    if np.any(next_idx >= len(values)):
+        raise ValueError("Invalid Jenks internal boundary")
+    next_values = values[next_idx]
+    thresholds = upper + (next_values - upper) / 2.0
+    thresholds = np.where(thresholds > upper, thresholds, np.nextafter(upper, next_values))
+    return np.concatenate([[data.min()], thresholds, [data.max()]])
 
 
 def compute_boundaries(scores: Iterable[float], tiers: int, method: str = "jenks", seed: int = 42) -> Tuple[np.ndarray, int]:
@@ -82,8 +112,12 @@ def compute_boundaries(scores: Iterable[float], tiers: int, method: str = "jenks
         raise ValueError(f"Unknown clustering method: {method}")
     boundaries = np.asarray(methods[method](finite, effective), dtype=float)
     boundaries = np.sort(boundaries)
+    effective_method = method
     if boundaries.size != effective + 1:
         boundaries = percentile_breaks(finite, effective)
+        effective_method = "percentile"
+    global _LAST_EFFECTIVE_METHOD
+    _LAST_EFFECTIVE_METHOD = effective_method
     return boundaries, effective
 
 
@@ -97,7 +131,7 @@ def assign_tier(score: float, boundaries: np.ndarray, effective_tiers: Optional[
     tiers = effective_tiers if effective_tiers is not None else max(0, boundaries.size - 1)
     if tiers <= 1:
         return 0
-    thresholds = boundaries[1:]
+    thresholds = boundaries[1:-1]
     if thresholds.size == 0:
         return 0
     idx = int(np.searchsorted(thresholds, score, side="right"))
@@ -119,7 +153,7 @@ def assign_tiers(scores: Iterable[float], boundaries: np.ndarray, effective_tier
     if tiers <= 1:
         out[finite_mask] = 0
         return out.tolist()
-    thresholds = boundaries[1:]
+    thresholds = boundaries[1:-1]
     if thresholds.size == 0:
         out[finite_mask] = 0
         return out.tolist()

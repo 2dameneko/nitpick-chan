@@ -45,32 +45,56 @@ def normalize_scores(
     model_cols: List[str],
     weights: Dict[str, float],
     calibration: Optional[Dict[str, object]] = None,
+    normalization: Optional[str] = None,
 ) -> pd.DataFrame:
     """Add per-model normalized columns and weighted average score.
 
     Normalization is per-column over finite scores: min-max by default, or
-    z-score when calibration specifies ``"normalization": "zscore"``. The
-    weighted average is computed per row over available models only; rows with
-    no finite model scores get NaN (failed), not a biased 0.5 fill.
+    z-score when calibration specifies ``"normalization": "zscore"`` or the
+    explicit ``normalization`` argument is given. Missing/NaN/inf scores stay
+    NaN in normalized columns (never silently become a valid value). The
+    weighted average is computed per row over available finite models only;
+    rows with no finite model scores get NaN (failed), not a biased 0.5 fill.
+
+    Supported normalization modes: minmax, zscore, robust_zscore (median/MAD,
+    clipped to +/-3), rank (percentile rank within the column).
     """
     effective = effective_weights(weights, calibration, model_cols)
     norm_mode = "minmax"
-    if calibration and isinstance(calibration.get("normalization"), str):
+    if normalization:
+        norm_mode = str(normalization).lower()
+    elif calibration and isinstance(calibration.get("normalization"), str):
         norm_mode = calibration["normalization"].lower()
+    if norm_mode not in ("minmax", "zscore", "robust_zscore", "rank"):
+        raise ValueError(f"Unknown normalization: {norm_mode}")
     norm_cols: List[str] = []
     norm_model_cols: List[str] = []
     for col in model_cols:
-        valid = df[col].dropna()
-        if valid.empty:
+        x = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
+        mask = np.isfinite(x)
+        if not mask.any():
             continue
+        valid = x[mask]
         nc = f"{col}_norm"
+        normalized = np.full(len(x), np.nan, dtype=np.float64)
         if norm_mode == "zscore":
             mu = valid.mean()
             sd = valid.std(ddof=0)
-            df[nc] = (df[col] - mu) / sd if sd > 1e-12 else 0.0
+            normalized[mask] = (valid - mu) / sd if sd > 1e-12 else 0.0
+        elif norm_mode == "robust_zscore":
+            med = np.median(valid)
+            mad = np.median(np.abs(valid - med))
+            scale = 1.4826 * mad
+            normalized[mask] = np.clip((valid - med) / scale, -3.0, 3.0) if scale > 1e-12 else 0.0
+        elif norm_mode == "rank":
+            order = np.argsort(valid, kind="stable")
+            ranks = np.empty(len(valid), dtype=np.float64)
+            ranks[order] = np.arange(len(valid), dtype=np.float64)
+            normalized[mask] = ranks / max(1.0, len(valid) - 1.0)
         else:
             mn, mx = valid.min(), valid.max()
-            df[nc] = (df[col] - mn) / (mx - mn) if mx > mn else 0.5
+            normalized[mask] = (valid - mn) / (mx - mn) if mx > mn else 0.5
+        df[nc] = normalized
         norm_cols.append(nc)
         norm_model_cols.append(col)
 

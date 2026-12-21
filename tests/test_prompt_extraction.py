@@ -174,7 +174,7 @@ def test_gather_files_and_parse_tier(tmp_path):
 
 
 def test_assign_tier_nan_and_boundaries():
-    boundaries = np.array([0.1, 0.2, 0.5, 0.9])
+    boundaries = np.array([0.1, 0.2, 0.5, 0.7, 0.9])
     assert nc.assign_tier(float("nan"), boundaries, 4) == -1
     assert nc.assign_tier(0.1, boundaries, 4) == 0
     assert nc.assign_tier(0.2, boundaries, 4) == 1

@@ -17,7 +17,7 @@ from .models import (
     prepare_batch,
     score_model,
 )
-from .cache import make_cache_key, ScoreCache
+from .cache import make_cache_key, make_cache_key_for, cache_context, checkpoint_fingerprint, ScoreCache
 from .features import extract_feature_tensor, get_logit_scale
 
 # Backward-compatible aliases used by tests / external callers.

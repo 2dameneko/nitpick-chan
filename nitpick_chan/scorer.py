@@ -10,12 +10,15 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import numpy as np
 import torch
 
 import nitpick_chan.common as common
 import nitpick_chan.core as core
 import nitpick_chan.ensemble as ensemble
 import nitpick_chan.reporting as reporting
+
+DEFAULT_FIXED_PROMPT = "masterpiece, best quality, highly detailed"
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -43,10 +46,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
              "image's embedded workflow metadata (per-image prompt, matches training regime).",
     )
     p.add_argument(
-        "--prompt", type=str, default="masterpiece, best quality, highly detailed",
+        "--prompt", type=str, default=DEFAULT_FIXED_PROMPT,
         help="Shared prompt used when --prompt-mode fixed.",
     )
     p.add_argument("--prompt-cache", type=Path, default=None)
+    p.add_argument("--normalization", choices=["minmax", "zscore", "robust_zscore", "rank"],
+                   default=None, help="Score normalization mode (overrides calibration normalization)")
     p.add_argument("--debug", action="store_true")
     p.add_argument("--custom-model-path", type=str, default=None)
     p.add_argument("--list-models", action="store_true")
@@ -80,13 +85,39 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def load_config(args: argparse.Namespace) -> argparse.Namespace:
-    if args.config:
-        import yaml
-        data = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
-        for key, value in data.items():
-            if hasattr(args, key) and value is not None:
-                setattr(args, key, value)
+def load_config(args: argparse.Namespace, argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Apply YAML config as defaults, with CLI > YAML > defaults precedence.
+
+    Explicit CLI flags are detected from argv so YAML never silently overrides
+    them; values are type-coerced to the argparse-declared type (Path fields
+    become Path, not raw strings).
+    """
+    if not args.config:
+        return args
+    import yaml
+    data = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
+    cli_keys = set()
+    if argv:
+        for token in argv:
+            if token.startswith("--"):
+                cli_keys.add(token[2:].replace("-", "_"))
+            elif token.startswith("-") and len(token) > 1:
+                cli_keys.add(token[1:])
+    path_keys = {"input", "output", "weights_file", "prompt_cache", "config",
+                 "models_config", "cache_dir", "score_cache", "calibration_file"}
+    for key, value in data.items():
+        if not hasattr(args, key) or value is None or key in cli_keys:
+            continue
+        current = getattr(args, key)
+        if key in path_keys or isinstance(current, Path):
+            value = Path(str(value))
+        elif isinstance(current, bool):
+            value = bool(value)
+        elif isinstance(current, int) and not isinstance(current, bool):
+            value = int(value)
+        elif isinstance(current, float):
+            value = float(value)
+        setattr(args, key, value)
     return args
 
 
@@ -113,7 +144,21 @@ def resolve_weights(args: argparse.Namespace, selected_models: List[str], regist
             print("[Warn] --weighting custom without --weights/--weights-file; using default weights.", file=sys.stderr)
             for m in selected_models:
                 weights[m] = float(registry[m]["default_weight"]) if m in registry else 1.0
+    validate_weights(weights, selected_models)
     return weights
+
+
+def validate_weights(weights: Dict[str, float], selected_models: List[str]) -> None:
+    unknown = set(weights) - set(selected_models)
+    if unknown:
+        raise ValueError(f"Unknown weight keys: {sorted(unknown)}")
+    values = np.asarray([weights[m] for m in selected_models], dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError("Weights must be finite")
+    if (values < 0).any():
+        raise ValueError("Negative weights require signed aggregation")
+    if values.sum() <= 0:
+        raise ValueError("At least one weight must be positive")
 
 
 def _extract_prompts_for(args: argparse.Namespace, files: List[Path]) -> List[str]:
@@ -132,8 +177,9 @@ def _extract_prompts_for(args: argparse.Namespace, files: List[Path]) -> List[st
     prompts: List[str] = []
     uncached_files: List[Path] = []
     uncached_positions: List[int] = []
+    mode = getattr(args, "prompt_mode", "positive")
     for idx, f in enumerate(files):
-        key = str(f.resolve())
+        key = prompt_cache_key(f, mode)
         if key in prompt_cache and isinstance(prompt_cache[key], str) and prompt_cache[key].strip():
             prompts.append(prompt_cache[key])
         else:
@@ -141,15 +187,31 @@ def _extract_prompts_for(args: argparse.Namespace, files: List[Path]) -> List[st
             uncached_files.append(f)
             uncached_positions.append(idx)
     if uncached_files:
-        _, extracted = common.extract_prompts_parallel(uncached_files, max_workers=args.extract_workers, mode=args.prompt_mode)
+        _, extracted = common.extract_prompts_parallel(uncached_files, max_workers=args.extract_workers, mode=mode)
         for pos, prompt in zip(uncached_positions, extracted):
             prompts[pos] = prompt
             if prompt_cache_path:
-                prompt_cache[str(files[pos].resolve())] = prompt
+                prompt_cache[prompt_cache_key(files[pos], mode)] = prompt
     if prompt_cache_path:
         prompt_cache_path.parent.mkdir(parents=True, exist_ok=True)
         prompt_cache_path.write_text(json.dumps(prompt_cache, indent=2, ensure_ascii=False), encoding="utf-8")
     return [p if p.strip() else common.GENERIC_PROMPT for p in prompts]
+
+
+def prompt_cache_key(path: Path, mode: str) -> str:
+    """Prompt cache key includes mode + file identity (size/mtime), not just path."""
+    try:
+        st = path.stat()
+        return json.dumps({
+            "schema": 2,
+            "path": str(path.resolve()),
+            "size": st.st_size,
+            "mtime_ns": st.st_mtime_ns,
+            "mode": mode,
+        }, sort_keys=True, separators=(",", ":"))
+    except Exception:
+        return json.dumps({"schema": 2, "path": str(path.resolve()), "mode": mode},
+                          sort_keys=True, separators=(",", ":"))
 
 
 def _score_files(
@@ -165,14 +227,30 @@ def _score_files(
     results: List[Dict] = []
     for idx, f in enumerate(files):
         results.append({"file": str(f), "filename": f.name, "prompt": prompts[idx]})
+    dtype_name = str(dtype).replace("torch.", "")
     for model_name in selected_models:
         reg = registry[model_name]
+        ckpt_fp = core.checkpoint_fingerprint(reg.get("repo", ""))
+        # Per-model cache planning BEFORE loading weights: if every raw score is
+        # cached, skip load_model entirely (warm runs stay instant).
+        if score_cache is not None:
+            keys = [
+                core.make_cache_key_for(f, model_name, reg,
+                                        prompts[i] if reg.get("multimodal", False) else "",
+                                        dtype=dtype_name, max_side=args.max_side, ckpt_fp=ckpt_fp)
+                for i, f in enumerate(files)
+            ]
+            cached = [score_cache.get(k) for k in keys]
+            if all(c is not None for c in cached):
+                for idx, s in enumerate(cached):
+                    results[idx][model_name] = float(s)
+                continue
         model = core.load_model(model_name, registry, device=device, dtype=dtype,
                                 local_files_only=args.local_files_only, cache_dir=args.cache_dir)
         scores, model_failed = core.score_model(
             model_name, reg, model, files, prompts,
             batch_size=args.batch_size, max_side=args.max_side, workers=args.preprocess_workers,
-            device=device, dtype=dtype, cache=score_cache,
+            device=device, dtype=dtype, cache=score_cache, ckpt_fp=ckpt_fp,
         )
         if not model_failed:
             for idx, s in enumerate(scores):
@@ -215,6 +293,8 @@ def _only_new_filter(
     selected_models: List[str],
     registry: Dict[str, Dict],
     score_cache: Optional[core.ScoreCache],
+    dtype_name: str = "bfloat16",
+    max_side: int = 1024,
 ) -> tuple:
     if score_cache is None:
         return files, prompts
@@ -225,7 +305,9 @@ def _only_new_filter(
         for model_name in selected_models:
             reg = registry[model_name]
             prompt = prompts[idx] if reg.get("multimodal", False) else ""
-            key = core.make_cache_key(f, model_name, reg.get("repo", ""), prompt)
+            ckpt_fp = core.checkpoint_fingerprint(reg.get("repo", ""))
+            key = core.make_cache_key_for(f, model_name, reg, prompt,
+                                          dtype=dtype_name, max_side=max_side, ckpt_fp=ckpt_fp)
             if score_cache.get(key) is None:
                 all_cached = False
                 break
@@ -238,7 +320,7 @@ def _only_new_filter(
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
-    args = load_config(args)
+    args = load_config(args, argv)
 
     registry, presets = core.load_model_config(args.models_config)
     if args.list_models:
@@ -292,8 +374,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     if selected_models is None:
         return 1
 
-    weights = resolve_weights(args, selected_models, registry)
-
     if args.custom_model_path:
         custom_path = Path(args.custom_model_path)
         if custom_path.is_dir():
@@ -303,6 +383,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 selected_models.append("neko_pickscore")
         else:
             print(f"[Warn] Local path '{args.custom_model_path}' not found. Using default HuggingFace repo.", file=sys.stderr)
+
+    weights = resolve_weights(args, selected_models, registry)
 
     device = core.resolve_device(args.device)
     dtype = core.resolve_dtype(args.dtype)
@@ -315,8 +397,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.resume and args.score_cache is None:
         score_cache = core.ScoreCache(output_dir / "score_cache.json")
 
+    dtype_name = str(dtype).replace("torch.", "")
+    all_files = files
     if args.only_new and score_cache is not None:
-        files, prompts = _only_new_filter(files, prompts, selected_models, registry, score_cache)
+        files, prompts = _only_new_filter(files, prompts, selected_models, registry, score_cache,
+                                          dtype_name=dtype_name, max_side=args.max_side)
         if not files:
             print("No new images to score.")
             return 0
@@ -325,6 +410,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.tier_labels:
         tier_labels = [t.strip() for t in args.tier_labels.split(",") if t.strip()]
     calibration = ensemble.load_calibration(args.calibration_file)
+    if args.normalization:
+        calibration = dict(calibration or {})
+        calibration["normalization"] = args.normalization
 
     def run_once(cur_files: List[Path], cur_prompts: List[str]) -> None:
         results = _score_files(args, registry, selected_models, device, dtype, score_cache, cur_files, cur_prompts)
@@ -346,23 +434,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     run_once(files, prompts)
 
     if args.watch and input_path.is_dir():
-        seen = {str(f.resolve()) for f in files}
+        # Watch tracks the full directory, not the only-new filtered subset.
+        seen = {str(f.resolve()) for f in all_files}
         print(f"\nWatching {input_path} every {args.watch_interval}s. Press Ctrl+C to stop.")
-        polls = 0
+        scoring_runs = 0
         try:
             while True:
-                if args.watch_max_runs is not None and polls >= args.watch_max_runs:
+                if args.watch_max_runs is not None and scoring_runs >= args.watch_max_runs:
                     break
                 time.sleep(max(0.1, args.watch_interval))
-                polls += 1
                 current = common.gather_files(input_path, not args.no_recursive)
                 new = [f for f in current if str(f.resolve()) not in seen]
                 if not new:
                     continue
-                seen.update(str(f.resolve()) for f in new)
                 new_prompts = _extract_prompts_for(args, new)
                 print(f"\nFound {len(new)} new image(s); scoring...")
                 run_once(new, new_prompts)
+                scoring_runs += 1
+                seen.update(str(f.resolve()) for f in new)
         except KeyboardInterrupt:
             print("\nWatch stopped.")
     return 0

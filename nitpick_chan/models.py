@@ -32,7 +32,7 @@ from imscore.hpsv3.model import HPSv3
 
 from transformers import AutoModel, AutoProcessor
 
-from .cache import ScoreCache, make_cache_key
+from .cache import ScoreCache, make_cache_key, make_cache_key_for, cache_context, checkpoint_fingerprint
 
 
 def _extract_feature_tensor(output: Any) -> torch.Tensor:
@@ -128,7 +128,7 @@ class CustomPickScorer:
         attention_mask = inputs.attention_mask.to(self.device)
         with torch.no_grad():
             img_feat = _extract_feature_tensor(self.model.get_image_features(pixel_values=images_tensor))
-            txt_feat = _extract_feature_tensor(self.model.get_text_features(input_ids=input_ids, attention_mask=attention_mask))
+            txt_feat = self._cached_text_features(prompts, input_ids, attention_mask)
             # Keep the final similarity in float32 so bf16 scalar scores retain full resolution.
             img_feat = img_feat.float()
             txt_feat = txt_feat.float()
@@ -137,6 +137,38 @@ class CustomPickScorer:
             logit_scale = self.model.logit_scale.float().exp().clamp(max=100.0)
             scores = logit_scale * (img_feat * txt_feat).sum(dim=-1)
         return scores
+
+    def _cached_text_features(self, prompts, input_ids, attention_mask):
+        """Cache normalized text embeddings for repeated prompts (fixed prompt mode).
+
+        The text tower is independent of images in CLIP/PickScore, so identical
+        prompts produce identical normalized embeddings; caching removes a full
+        text forward per batch when scoring with one shared prompt.
+        """
+        cache = getattr(self, "_text_feat_cache", None)
+        if cache is None:
+            cache = {}
+            self._text_feat_cache = cache
+        out = []
+        missing_idx = []
+        missing_prompts = []
+        for i, p in enumerate(prompts):
+            key = str(p)
+            if key in cache:
+                out.append(cache[key])
+            else:
+                out.append(None)
+                missing_idx.append(i)
+                missing_prompts.append(key)
+        if missing_idx:
+            raw = _extract_feature_tensor(
+                self.model.get_text_features(input_ids=input_ids, attention_mask=attention_mask)
+            ).float()
+            raw = raw / raw.norm(p=2, dim=-1, keepdim=True)
+            for i, key in zip(missing_idx, missing_prompts):
+                cache[key] = raw[i]
+                out[i] = raw[i]
+        return torch.stack(out) if out else torch.empty(0, device=self.device)
 
 
 MODEL_CLASSES: Dict[str, Any] = {
@@ -242,6 +274,20 @@ def _enable_fp32_score_output(model: Any) -> None:
             hiddens = self.model(pixel_values=pixels).last_hidden_state
             hiddens = torch.cat([hiddens[:, 0], hiddens[:, 1:].mean(dim=1)], dim=1)
             return self.head(hiddens.float()).squeeze()
+
+        model.score = types.MethodType(score, model)
+        patched = True
+    elif cls_name == "ShadowAesthetic" and hasattr(model, "classifier"):
+        model.classifier.to(torch.float32)
+
+        def score(self, pixels, prompts=None):
+            pixels = self.resize(pixels)
+            pixels = self.normalize(pixels)
+            vit = getattr(self.model, "vit", None)
+            if vit is not None:
+                hiddens = vit(pixels).last_hidden_state[:, 0, :]
+                return self.classifier(hiddens.float()).squeeze()
+            return self.model(pixels).logits.float().squeeze()
 
         model.score = types.MethodType(score, model)
         patched = True
@@ -366,6 +412,28 @@ def disable_model_transforms(model: Any) -> None:
             setattr(model, attr, torch.nn.Identity())
 
 
+_TRANSFORM_ATTRS = ("tform", "preprocess", "resize", "crop", "normalize")
+
+
+def save_model_transforms(model: Any) -> Dict[str, Any]:
+    saved: Dict[str, Any] = {}
+    for attr in _TRANSFORM_ATTRS:
+        if hasattr(model, attr):
+            saved[attr] = getattr(model, attr)
+    return saved
+
+
+def restore_model_transforms(model: Any, saved: Dict[str, Any]) -> None:
+    modules = getattr(model, "_modules", None)
+    for attr, value in saved.items():
+        if modules is not None and attr in modules:
+            modules.pop(attr, None)
+        try:
+            setattr(model, attr, value)
+        except TypeError:
+            object.__setattr__(model, attr, value)
+
+
 def load_image_tensor(path: Union[str, Path], max_side: int = 1024) -> Optional[torch.Tensor]:
     """Load an image as RGB tensor [3, H, W] in [0, 1] using cv2 (unicode-safe)."""
     if cv2 is None:
@@ -414,12 +482,15 @@ def prepare_batch(
     max_side: int = 1024,
     workers: int = 8,
     dtype: torch.dtype = torch.float32,
+    executor: Optional[ThreadPoolExecutor] = None,
 ) -> List[Optional[torch.Tensor]]:
+    if executor is not None:
+        return list(executor.map(lambda f: prepare_image(f, transform, max_side, dtype), files))
     if workers <= 0:
         workers = 1
     workers = min(workers, max(1, len(files)))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        return list(executor.map(lambda f: prepare_image(f, transform, max_side, dtype), files))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(lambda f: prepare_image(f, transform, max_side, dtype), files))
 
 
 def score_model(
@@ -434,78 +505,96 @@ def score_model(
     device: str = "cpu",
     dtype: torch.dtype = torch.float32,
     cache: Optional[ScoreCache] = None,
+    ckpt_fp: Optional[str] = None,
 ) -> Tuple[List[float], bool]:
     """Score files with one model. Returns (scores aligned with files, model_failed)."""
     n = len(files)
     scores: List[float] = [float("nan")] * n
+    saved_transforms = save_model_transforms(model)
     transform = capture_transform(model)
     disable_model_transforms(model)
     is_mm = bool(reg.get("multimodal", False))
     repo = reg.get("repo", "")
     model_failed = False
+    dtype_name = str(dtype).replace("torch.", "")
+    ckpt_fp = ckpt_fp or checkpoint_fingerprint(repo)
 
-    for start in range(0, n, batch_size):
-        end = min(n, start + batch_size)
-        uncached_indices: List[int] = []
-        uncached_files: List[Path] = []
-        uncached_prompts: List[str] = []
-        for idx in range(start, end):
-            prompt = prompts[idx] if is_mm else ""
-            key = make_cache_key(files[idx], model_name, repo, prompt)
-            cached = cache.get(key) if cache else None
-            if cached is not None:
-                scores[idx] = cached
-            else:
-                uncached_indices.append(idx)
-                uncached_files.append(files[idx])
-                uncached_prompts.append(prompts[idx] if is_mm else "")
+    def _key(idx: int) -> str:
+        prompt = prompts[idx] if is_mm else ""
+        return make_cache_key_for(files[idx], model_name, reg, prompt,
+                                  dtype=dtype_name, max_side=max_side, ckpt_fp=ckpt_fp)
 
-        if not uncached_indices:
-            continue
-
-        prepared = prepare_batch(transform, uncached_files, max_side=max_side, workers=workers, dtype=dtype)
-        valid_positions = [j for j, t in enumerate(prepared) if t is not None]
-        if not valid_positions:
-            continue
-        tensors = torch.stack([prepared[j] for j in valid_positions]).to(device)
-        batch_prompts = [uncached_prompts[j] for j in valid_positions]
-        n_valid = len(valid_positions)
-
-        try:
-            with torch.no_grad():
-                raw = model.score(tensors, batch_prompts) if is_mm else model.score(tensors)
-            if torch.is_tensor(raw):
-                arr = raw.detach().to(torch.float32).cpu().numpy().flatten()
-            else:
-                arr = np.asarray(raw).flatten()
-            if len(arr) == n_valid:
-                batch_scores = arr
-            elif len(arr) == 2 * n_valid:
-                batch_scores = arr.reshape(-1, 2).mean(axis=1)
-                print(f"  [Note] {model_name} returns 2 scores/image. Averaging.", file=sys.stderr)
-            else:
-                print(f"  [Warn] {model_name} shape mismatch ({len(arr)} vs {n_valid}). Truncating/padding.", file=sys.stderr)
-                if len(arr) > n_valid:
-                    batch_scores = arr[:n_valid]
+    executor = None
+    try:
+        if workers > 0:
+            executor = ThreadPoolExecutor(max_workers=max(1, min(workers, max(1, len(files)))))
+        for start in range(0, n, batch_size):
+            end = min(n, start + batch_size)
+            uncached_indices: List[int] = []
+            uncached_files: List[Path] = []
+            uncached_prompts: List[str] = []
+            for idx in range(start, end):
+                prompt = prompts[idx] if is_mm else ""
+                key = _key(idx)
+                cached = cache.get(key) if cache else None
+                if cached is not None:
+                    scores[idx] = cached
                 else:
-                    batch_scores = np.pad(arr, (0, n_valid - len(arr)), constant_values=np.nan)
-            for j, s in enumerate(batch_scores):
-                idx = uncached_indices[valid_positions[j]]
-                s = float(s)
-                scores[idx] = s
-                if cache and np.isfinite(s):
-                    cache.set(make_cache_key(files[idx], model_name, repo, prompts[idx] if is_mm else ""), s)
-        except TypeError as exc:
-            msg = str(exc)
-            if "return_dict" in msg or "unexpected keyword" in msg:
-                print(f"[ERROR] {model_name} failed: transformers incompatibility ({msg}).", file=sys.stderr)
-                model_failed = True
-                break
-            for idx in uncached_indices:
-                scores[idx] = float("nan")
-        except Exception as exc:
-            print(f"Error {model_name}: {exc}", file=sys.stderr)
-            for idx in uncached_indices:
-                scores[idx] = float("nan")
+                    uncached_indices.append(idx)
+                    uncached_files.append(files[idx])
+                    uncached_prompts.append(prompts[idx] if is_mm else "")
+
+            if not uncached_indices:
+                continue
+
+            prepared = prepare_batch(transform, uncached_files, max_side=max_side, workers=workers,
+                                     dtype=dtype, executor=executor)
+            valid_positions = [j for j, t in enumerate(prepared) if t is not None]
+            if not valid_positions:
+                continue
+            tensors = torch.stack([prepared[j] for j in valid_positions]).to(device)
+            batch_prompts = [uncached_prompts[j] for j in valid_positions]
+            n_valid = len(valid_positions)
+
+            try:
+                with torch.no_grad():
+                    raw = model.score(tensors, batch_prompts) if is_mm else model.score(tensors)
+                if torch.is_tensor(raw):
+                    arr = raw.detach().to(torch.float32).cpu().numpy().flatten()
+                else:
+                    arr = np.asarray(raw).flatten()
+                if len(arr) == n_valid:
+                    batch_scores = arr
+                elif len(arr) == 2 * n_valid:
+                    batch_scores = arr.reshape(-1, 2).mean(axis=1)
+                    print(f"  [Note] {model_name} returns 2 scores/image. Averaging.", file=sys.stderr)
+                else:
+                    print(f"  [Warn] {model_name} shape mismatch ({len(arr)} vs {n_valid}). Truncating/padding.", file=sys.stderr)
+                    if len(arr) > n_valid:
+                        batch_scores = arr[:n_valid]
+                    else:
+                        batch_scores = np.pad(arr, (0, n_valid - len(arr)), constant_values=np.nan)
+                for j, s in enumerate(batch_scores):
+                    idx = uncached_indices[valid_positions[j]]
+                    s = float(s)
+                    scores[idx] = s
+                    if cache and np.isfinite(s):
+                        cache.set(_key(idx), s)
+            except TypeError as exc:
+                msg = str(exc)
+                if "return_dict" in msg or "unexpected keyword" in msg:
+                    print(f"[ERROR] {model_name} failed: transformers incompatibility ({msg}).", file=sys.stderr)
+                    model_failed = True
+                    break
+                for idx in uncached_indices:
+                    scores[idx] = float("nan")
+            except Exception as exc:
+                print(f"Error {model_name}: {exc}", file=sys.stderr)
+                for idx in uncached_indices:
+                    scores[idx] = float("nan")
+    finally:
+        restore_model_transforms(model, saved_transforms)
+        if executor is not None:
+            executor.shutdown(wait=False)
 
     return scores, model_failed

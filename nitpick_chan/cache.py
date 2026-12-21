@@ -10,7 +10,25 @@ from typing import Dict, Optional, Union
 import numpy as np
 
 
-def make_cache_key(file_path: Union[str, Path], model_name: str, repo: str, prompt: str = "") -> str:
+def make_cache_key(
+    file_path: Union[str, Path],
+    model_name: str,
+    repo: str,
+    prompt: str = "",
+    *,
+    dtype: Optional[str] = None,
+    max_side: Optional[int] = None,
+    preprocess_fp: Optional[str] = None,
+    ckpt_fp: Optional[str] = None,
+    score_version: int = 2,
+) -> str:
+    """Cache key for a raw model score (never for ensemble/normalized results).
+
+    Includes image identity (path+mtime+size), model/repo, prompt hash, and the
+    inference fingerprint: dtype, max-side, preprocessing fingerprint, checkpoint
+    fingerprint and scoring implementation version. Changing any of these must
+    invalidate cached raw scores.
+    """
     path = Path(file_path)
     try:
         st = path.stat()
@@ -18,8 +36,63 @@ def make_cache_key(file_path: Union[str, Path], model_name: str, repo: str, prom
     except Exception:
         file_part = str(path.resolve())
     prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest() if prompt else ""
-    raw = f"{file_part}|{model_name}|{repo}|{prompt_hash}"
+    raw = (
+        f"v{score_version}|{file_part}|{model_name}|{repo}|{prompt_hash}|"
+        f"{dtype or ''}|{max_side if max_side is not None else ''}|"
+        f"{preprocess_fp or ''}|{ckpt_fp or ''}"
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def cache_context(
+    model_name: str,
+    reg: Dict,
+    dtype: Optional[str] = None,
+    max_side: Optional[int] = None,
+    ckpt_fp: Optional[str] = None,
+) -> Dict:
+    """Return the inference fingerprint arguments shared by scorer and score_model."""
+    cls_name = getattr(reg.get("class"), "__name__", str(reg.get("class", "")))
+    repo = str(reg.get("repo", ""))
+    preprocess_fp = hashlib.sha256(
+        f"{cls_name}|{repo}|{dtype or ''}|{max_side if max_side is not None else ''}".encode("utf-8")
+    ).hexdigest()
+    return {
+        "dtype": dtype,
+        "max_side": max_side,
+        "preprocess_fp": preprocess_fp,
+        "ckpt_fp": ckpt_fp,
+    }
+
+
+def make_cache_key_for(
+    file_path: Union[str, Path],
+    model_name: str,
+    reg: Dict,
+    prompt: str = "",
+    dtype: Optional[str] = None,
+    max_side: Optional[int] = None,
+    ckpt_fp: Optional[str] = None,
+) -> str:
+    """Single source of truth for raw-score cache keys (scorer, eval, score_model)."""
+    ctx = cache_context(model_name, reg, dtype=dtype, max_side=max_side, ckpt_fp=ckpt_fp)
+    return make_cache_key(file_path, model_name, str(reg.get("repo", "")), prompt, **ctx)
+
+
+def checkpoint_fingerprint(repo: Union[str, Path]) -> str:
+    """Fingerprint a local checkpoint directory (model.safetensors mtime/size)."""
+    p = Path(repo)
+    if not p.exists():
+        return ""
+    candidates = sorted(p.glob("*.safetensors")) + sorted(p.glob("*.bin"))
+    h = hashlib.sha256()
+    for f in candidates:
+        try:
+            st = f.stat()
+            h.update(f"{f.name}|{st.st_size}|{st.st_mtime_ns}".encode("utf-8"))
+        except OSError:
+            pass
+    return h.hexdigest()[:16] if candidates else ""
 
 
 class ScoreCache:

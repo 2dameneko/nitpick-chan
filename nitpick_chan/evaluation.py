@@ -17,10 +17,23 @@ import torch
 import nitpick_chan.common as common
 import nitpick_chan.core as core
 import nitpick_chan.dataset as dataset
+import nitpick_chan.ensemble as ensemble
 
 
-def load_tiered_dataset(base_dir: Path) -> pd.DataFrame:
-    """Return DataFrame with file, subject, tier, prompt for all images in tiered folders."""
+DEFAULT_FIXED_PROMPT = "masterpiece, best quality, highly detailed"
+
+
+def load_tiered_dataset(
+    base_dir: Path,
+    prompt_mode: str = "fixed",
+    prompt: str = DEFAULT_FIXED_PROMPT,
+    workers: int = 8,
+) -> pd.DataFrame:
+    """Return DataFrame with file, subject, tier, prompt for all images in tiered folders.
+
+    Prompt resolution uses the same contract as the scorer: fixed shared prompt by
+    default (production ranking regime), metadata extraction via prompt_mode.
+    """
     rows: List[Dict] = []
     base_dir = Path(base_dir).resolve()
     subjects = []
@@ -51,33 +64,55 @@ def load_tiered_dataset(base_dir: Path) -> pd.DataFrame:
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    prompts = []
-    for f in df["file"]:
-        p = common.extract_prompt_from_image(f, "positive")
-        prompts.append(p if p.strip() else common.GENERIC_PROMPT)
-    df["prompt"] = prompts
+    files = [Path(f) for f in df["file"]]
+    df["prompt"] = common.resolve_prompts(
+        files, mode=prompt_mode, fixed_prompt=prompt, workers=workers,
+    )
     return df
 
 
-def build_pairs(df: pd.DataFrame) -> pd.DataFrame:
-    """All higher-tier vs lower-tier pairs within the same subject."""
-    pairs: List[Dict] = []
-    for subject, group in df.groupby("subject"):
-        tiers = sorted(group["tier"].unique())
-        for better in tiers:
-            for worse in tiers:
-                if better <= worse:
+def build_pairs(df: pd.DataFrame, merge_groups: Tuple[Tuple[int, ...], ...] = ()) -> pd.DataFrame:
+    """All higher-tier vs lower-tier pairs within the same subject.
+
+    Uses integer-index construction (no iterrows loop), vectorized by tier pairs.
+    merge_groups maps ranks in the same group to the group's lowest rank so
+    merged top-good folders are not compared against each other.
+    """
+    rank_map: Dict[int, int] = {}
+    for group in merge_groups:
+        if not group:
+            continue
+        low = min(int(r) for r in group)
+        for r in group:
+            rank_map[int(r)] = low
+    df = df.reset_index(drop=True)
+    files = df["file"].astype(str).to_numpy()
+    prompts = df["prompt"].astype(str).to_numpy() if "prompt" in df.columns else np.array([""] * len(df))
+    tiers = df["tier"].to_numpy(dtype=np.int64)
+    subjects = df["subject"].astype(str).to_numpy()
+    groups = df.groupby("subject", sort=False).indices
+    rows: List[Dict] = []
+    for subject, indices in groups.items():
+        indices = np.asarray(indices, dtype=np.int64)
+        ranks = np.asarray([rank_map.get(int(r), int(r)) for r in tiers[indices]], dtype=np.int64)
+        unique_ranks = np.unique(ranks)
+        for i in range(len(unique_ranks)):
+            for j in range(len(unique_ranks)):
+                if unique_ranks[i] <= unique_ranks[j]:
                     continue
-                b_rows = group[group["tier"] == better]
-                w_rows = group[group["tier"] == worse]
-                for _, b in b_rows.iterrows():
-                    for _, w in w_rows.iterrows():
-                        pairs.append({
-                            "img_a": b["file"], "img_b": w["file"],
-                            "prompt_a": b["prompt"], "prompt_b": w["prompt"],
-                            "subject": subject, "tier_a": better, "tier_b": worse,
+                better_mask = ranks == unique_ranks[i]
+                worse_mask = ranks == unique_ranks[j]
+                better_idx = indices[better_mask]
+                worse_idx = indices[worse_mask]
+                for bi in better_idx:
+                    for wi in worse_idx:
+                        rows.append({
+                            "img_a": str(files[bi]), "img_b": str(files[wi]),
+                            "prompt_a": str(prompts[bi]), "prompt_b": str(prompts[wi]),
+                            "subject": subject, "tier_a": int(unique_ranks[i]),
+                            "tier_b": int(unique_ranks[j]),
                         })
-    return pd.DataFrame(pairs)
+    return pd.DataFrame(rows)
 
 
 def score_dataset(
@@ -96,8 +131,21 @@ def score_dataset(
     files = [Path(f) for f in df["file"]]
     prompts = df["prompt"].tolist()
     out = df.copy()
+    dtype_name = str(dtype).replace("torch.", "")
     for model_name in models:
         reg = registry[model_name]
+        # Per-model cache planning before loading weights: if every raw score is
+        # already cached, skip load_model entirely (warm runs stay instant).
+        if cache is not None:
+            ckpt_fp = core.checkpoint_fingerprint(reg.get("repo", ""))
+            keys = [
+                core.make_cache_key_for(f, model_name, reg, prompts[i] if reg.get("multimodal", False) else "",
+                                        dtype=dtype_name, max_side=max_side, ckpt_fp=ckpt_fp)
+                for i, f in enumerate(files)
+            ]
+            if all(cache.get(k) is not None for k in keys):
+                out[model_name] = [cache.get(k) for k in keys]
+                continue
         model = core.load_model(model_name, registry, device=device, dtype=dtype,
                                 local_files_only=local_files_only, cache_dir=cache_dir)
         scores, failed = core.score_model(
@@ -125,25 +173,29 @@ def _spearman(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def pairwise_accuracy(scores_df: pd.DataFrame, pairs_df: pd.DataFrame, model_name: str) -> Tuple[float, int, Dict[str, float]]:
-    """Compute pairwise accuracy for a model over pairs. Returns (acc, n, per_subject)."""
+    """Compute pairwise accuracy for a model over pairs. Returns (acc, n, per_subject).
+
+    Vectorized over integer pair indices; ties (score_a == score_b) count as 0.5
+    (half credit), matching folder_pairwise_accuracy and scene-macro metrics.
+    """
     score_map = {row["file"]: row[model_name] for _, row in scores_df.iterrows()}
-    correct = 0
-    total = 0
-    per_subject: Dict[str, List[int]] = {}
-    for _, pair in pairs_df.iterrows():
-        sa = score_map.get(pair["img_a"])
-        sb = score_map.get(pair["img_b"])
-        if sa is None or sb is None or not np.isfinite(sa) or not np.isfinite(sb):
-            continue
-        total += 1
-        if sa > sb:
-            correct += 1
-            per_subject.setdefault(pair["subject"], [0, 0])[0] += 1
-        else:
-            per_subject.setdefault(pair["subject"], [0, 0])[1] += 1
-    acc = correct / total if total else float("nan")
-    breakdown = {s: c / (c + w) if (c + w) else float("nan") for s, (c, w) in per_subject.items()}
-    return acc, total, breakdown
+    winners = pairs_df["img_a"].astype(str).to_numpy()
+    losers = pairs_df["img_b"].astype(str).to_numpy()
+    subjects = pairs_df["subject"].astype(str).to_numpy()
+    sa = np.asarray([score_map.get(w, np.nan) for w in winners], dtype=np.float64)
+    sb = np.asarray([score_map.get(l, np.nan) for l in losers], dtype=np.float64)
+    valid = np.isfinite(sa) & np.isfinite(sb)
+    n = int(valid.sum())
+    if n == 0:
+        return float("nan"), 0, {}
+    points = ((sa[valid] > sb[valid]).astype(np.float64)
+              + 0.5 * (sa[valid] == sb[valid]).astype(np.float64))
+    subj_valid = subjects[valid]
+    breakdown: Dict[str, float] = {}
+    for s in np.unique(subj_valid):
+        mask = subj_valid == s
+        breakdown[str(s)] = float(points[mask].mean())
+    return float(points.mean()), n, breakdown
 
 
 def folder_pairwise_accuracy(
@@ -156,6 +208,7 @@ def folder_pairwise_accuracy(
     Ranks listed in the same merge group are treated as one tier: pairs inside a
     group are excluded, and every member gets the group's lowest rank so ordering
     against lower folders is preserved (e.g. merge (6, 7) for top-good folders).
+    Ties (score_a == score_b) count as 0.5 and are order-invariant.
     """
     effective_rank = {}
     for group in merge_groups:
@@ -169,7 +222,7 @@ def folder_pairwise_accuracy(
     for item, rank in folder_of.items():
         eff = effective_rank.get(int(rank), int(rank))
         items.append((item, eff))
-    correct = 0
+    correct = 0.0
     total = 0
     for i in range(len(items)):
         item_a, rank_a = items[i]
@@ -184,18 +237,87 @@ def folder_pairwise_accuracy(
             if score_b is None or not np.isfinite(score_b):
                 continue
             total += 1
-            if (score_a > score_b) == (rank_a > rank_b):
-                correct += 1
+            if score_a == score_b:
+                correct += 0.5
+            elif (score_a > score_b) == (rank_a > rank_b):
+                correct += 1.0
     acc = correct / total if total else float("nan")
     return acc, total
 
 
+def folder_pairwise_by_gap(
+    score_map: Dict[str, float],
+    folder_of: Dict[str, int],
+    merge_groups: Tuple[Tuple[int, ...], ...] = (),
+) -> Dict[str, Dict[str, float]]:
+    """Gap-stratified folder pairwise accuracy (gap 1, 2, 3+), ties 0.5."""
+    effective_rank = {}
+    for group in merge_groups:
+        ranks = [int(r) for r in group]
+        if not ranks:
+            continue
+        low = min(ranks)
+        for r in ranks:
+            effective_rank[r] = low
+    items = []
+    for item, rank in folder_of.items():
+        eff = effective_rank.get(int(rank), int(rank))
+        items.append((item, eff))
+    buckets = {"gap1": [0.0, 0], "gap2": [0.0, 0], "gap3plus": [0.0, 0]}
+    for i in range(len(items)):
+        item_a, rank_a = items[i]
+        score_a = score_map.get(item_a)
+        if score_a is None or not np.isfinite(score_a):
+            continue
+        for j in range(i + 1, len(items)):
+            item_b, rank_b = items[j]
+            if rank_a == rank_b:
+                continue
+            score_b = score_map.get(item_b)
+            if score_b is None or not np.isfinite(score_b):
+                continue
+            gap = abs(rank_a - rank_b)
+            bucket = "gap1" if gap == 1 else ("gap2" if gap == 2 else "gap3plus")
+            buckets[bucket][1] += 1
+            if score_a == score_b:
+                buckets[bucket][0] += 0.5
+            elif (score_a > score_b) == (rank_a > rank_b):
+                buckets[bucket][0] += 1.0
+    out = {}
+    for name, (correct, total) in buckets.items():
+        out[name] = {"acc": correct / total if total else float("nan"), "n": total}
+    return out
+
+
 def rank_correlation(scores_df: pd.DataFrame, model_name: str) -> Tuple[float, float]:
-    valid = scores_df[["tier", model_name]].dropna()
+    valid = scores_df[["tier", model_name]].replace([np.inf, -np.inf], np.nan).dropna()
     if len(valid) < 2:
         return float("nan"), float("nan")
     tau = _kendall_tau(valid[model_name].values, valid["tier"].values)
     rho = _spearman(valid[model_name].values, valid["tier"].values)
+    return tau, rho
+
+
+def rank_correlation_by_subject(scores_df: pd.DataFrame, model_name: str) -> Tuple[float, float]:
+    """Macro-averaged Kendall/Spearman across subjects (within-scene ranking).
+
+    Global correlation mixes within-scene ordering with cross-scene score offsets;
+    macro-subject correlation is the primary diagnostic for relative tiers.
+    """
+    taus: List[float] = []
+    rhos: List[float] = []
+    excluded = 0
+    for subject, group in scores_df.groupby("subject"):
+        values = group[["tier", model_name]].replace([np.inf, -np.inf], np.nan).dropna()
+        if len(values) < 2 or values["tier"].nunique() < 2 or values[model_name].nunique() < 2:
+            excluded += 1
+            continue
+        taus.append(_kendall_tau(values[model_name].to_numpy(), values["tier"].to_numpy()))
+        rhos.append(_spearman(values[model_name].to_numpy(), values["tier"].to_numpy()))
+    if not taus:
+        return float("nan"), float("nan")
+    tau = float(np.mean(taus))
+    rho = float(np.mean(rhos))
     return tau, rho
 
 
@@ -204,11 +326,25 @@ def calibrate_ensemble(
     pairs_df: pd.DataFrame,
     model_names: List[str],
     weights: Dict[str, float],
+    *,
+    normalization: str = "zscore",
+    regularization: float = 0.3,
 ) -> Dict[str, object]:
-    """Fit logistic regression on pairwise outcomes using weighted model score differences."""
+    """Fit shrinkage stacking on normalized pairwise score differences.
+
+    Optimization: simplex weights w_m >= 0, sum(w_m) = 1, with a strong prior
+    toward equal weights 1/M:
+        L = mean log(1 + exp(-Delta z_i^T w)) + lambda * ||w - 1/M||^2
+    Features are normalized with the SAME normalization that inference applies
+    (zscore by default), fixing the old raw-vs-normalized mismatch and the
+    abs(coef) sign inversion. Returns weights plus normalization metadata.
+    """
+    norm_df = ensemble.normalize_scores(scores_df.copy(), model_names, weights,
+                                        normalization=normalization)
+    score_map = {row["file"]: row for _, row in norm_df.iterrows()}
     rows = []
     labels = []
-    score_map = {row["file"]: row for _, row in scores_df.iterrows()}
+    n_original = 0
     for _, pair in pairs_df.iterrows():
         ra = score_map.get(pair["img_a"])
         rb = score_map.get(pair["img_b"])
@@ -217,53 +353,94 @@ def calibrate_ensemble(
         features = []
         ok = True
         for m in model_names:
-            sa = ra.get(m, np.nan)
-            sb = rb.get(m, np.nan)
+            sa = ra.get(f"{m}_norm", np.nan)
+            sb = rb.get(f"{m}_norm", np.nan)
             if not np.isfinite(sa) or not np.isfinite(sb):
                 ok = False
                 break
             features.append(float(sa - sb))
         if not ok:
             continue
+        n_original += 1
         rows.append(features)
         labels.append(1.0)
         rows.append([-f for f in features])
         labels.append(0.0)
-    if len(rows) < 2:
-        return {"weights": weights, "coef": [], "intercept": None, "n_pairs": len(rows)}
+    if n_original == 0:
+        return {"weights": weights, "coef": [], "intercept": None,
+                "n_pairs": 0, "n_original_pairs": 0, "n_augmented_rows": 0,
+                "normalization": normalization, "regularization": regularization}
 
-    X = np.asarray(rows, dtype=float)
-    y = np.asarray(labels, dtype=float)
+    X = np.asarray(rows, dtype=np.float64)
+    y = np.asarray(labels, dtype=np.float64)
+    m = len(model_names)
+    prior = np.full(m, 1.0 / m)
+    sw = np.full(len(X), 1.0 / len(X))
     try:
-        from sklearn.linear_model import LogisticRegression
-        clf = LogisticRegression(max_iter=1000, fit_intercept=True)
-        clf.fit(X, y)
-        coef = clf.coef_.ravel().tolist()
-        intercept = float(clf.intercept_[0])
-        raw = np.asarray(coef, dtype=float)
-        if np.allclose(raw, 0.0):
-            calibrated = dict(weights)
-        else:
-            calibrated = {m: float(abs(c)) for m, c in zip(model_names, raw)}
-            total = sum(calibrated.values())
-            if total > 0:
-                calibrated = {m: v / total for m, v in calibrated.items()}
-        return {"weights": calibrated, "coef": coef, "intercept": intercept, "n_pairs": len(rows)}
+        from scipy.optimize import minimize
+        from scipy.special import expit
+
+        def objective(w):
+            margins = X @ w
+            ranking_loss = np.sum(sw * np.logaddexp(0.0, -margins))
+            penalty = regularization * np.sum((w - prior) ** 2)
+            return ranking_loss + penalty
+
+        def gradient(w):
+            margins = X @ w
+            return -(X.T @ (sw * expit(-margins))) + 2.0 * regularization * (w - prior)
+
+        result = minimize(objective, prior, jac=gradient, method="SLSQP",
+                          bounds=[(0.0, 1.0)] * m,
+                          constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1.0,
+                                        "jac": lambda w: np.ones_like(w)}],
+                          options={"maxiter": 500, "ftol": 1e-10})
+        if not result.success:
+            raise RuntimeError(result.message)
+        w = result.x
+        calibrated = {name: float(v) for name, v in zip(model_names, w)}
+        return {"weights": calibrated, "coef": w.tolist(), "intercept": None,
+                "n_pairs": len(X), "n_original_pairs": n_original,
+                "n_augmented_rows": len(X), "normalization": normalization,
+                "regularization": regularization}
     except Exception as exc:
-        return {"weights": weights, "coef": [], "intercept": None, "n_pairs": len(rows), "error": str(exc)}
+        return {"weights": weights, "coef": [], "intercept": None,
+                "n_pairs": len(X), "n_original_pairs": n_original,
+                "n_augmented_rows": len(X), "normalization": normalization,
+                "regularization": regularization, "error": str(exc)}
 
 
 def calibration_curve(scores_df: pd.DataFrame, model_name: str, bins: int = 10) -> List[Dict[str, float]]:
-    valid = scores_df[["tier", model_name]].dropna()
-    if len(valid) == 0:
+    """Pairwise confidence calibration curve: predicted preference probability vs observed accuracy.
+
+    Uses both orientations of each labeled pair (score_a - score_b and its negation)
+    so ties are symmetric; bins by predicted confidence sigma(delta / T).
+    """
+    rows = scores_df[["file", "tier", model_name]].copy()
+    score_map = {row["file"]: row[model_name] for _, row in rows.iterrows()}
+    pairs_df = build_pairs(scores_df)
+    deltas: List[float] = []
+    outcomes: List[float] = []
+    for _, pair in pairs_df.iterrows():
+        sa = score_map.get(pair["img_a"])
+        sb = score_map.get(pair["img_b"])
+        if sa is None or sb is None or not np.isfinite(sa) or not np.isfinite(sb):
+            continue
+        d = float(sa - sb)
+        deltas.append(d)
+        outcomes.append(1.0)
+        deltas.append(-d)
+        outcomes.append(0.0)
+    if not deltas:
         return []
-    scores = valid[model_name].values
-    tiers = valid["tier"].values
-    edges = np.linspace(scores.min(), scores.max(), bins + 1)
+    deltas_arr = np.asarray(deltas, dtype=np.float64)
+    outcomes_arr = np.asarray(outcomes, dtype=np.float64)
+    probs = 1.0 / (1.0 + np.exp(-deltas_arr))
+    edges = np.linspace(0.0, 1.0, bins + 1)
     curve: List[Dict[str, float]] = []
     for i in range(bins):
         lo, hi = edges[i], edges[i + 1]
-        mask = (scores >= lo) & (scores <= hi if i == bins - 1 else scores < hi)
+        mask = (probs >= lo) & (probs <= hi if i == bins - 1 else probs < hi)
         if mask.sum() == 0:
             continue
         curve.append({
@@ -271,8 +448,8 @@ def calibration_curve(scores_df: pd.DataFrame, model_name: str, bins: int = 10) 
             "lo": float(lo),
             "hi": float(hi),
             "count": int(mask.sum()),
-            "mean_score": float(scores[mask].mean()),
-            "mean_tier": float(tiers[mask].mean()),
+            "predicted_prob": float(probs[mask].mean()),
+            "observed_accuracy": float(outcomes_arr[mask].mean()),
         })
     return curve
 
@@ -282,43 +459,32 @@ def evaluate_models(
     pairs_df: pd.DataFrame,
     model_names: List[str],
     weights: Dict[str, float],
+    *,
+    normalization: str = "zscore",
 ) -> Dict[str, object]:
-    report: Dict[str, object] = {"models": {}, "ensemble": {}}
+    """Evaluate individual models and the ensemble using the shared normalize_scores contract."""
+    report: Dict[str, object] = {"models": {}, "ensemble": {},
+                                 "normalization": normalization}
     for m in model_names:
         acc, n, breakdown = pairwise_accuracy(scores_df, pairs_df, m)
         tau, rho = rank_correlation(scores_df, m)
+        tau_macro, rho_macro = rank_correlation_by_subject(scores_df, m)
         report["models"][m] = {
             "pairwise_acc": acc,
             "n_pairs": n,
             "per_subject": breakdown,
             "kendall_tau": tau,
             "spearman": rho,
+            "spearman_macro_subject": rho_macro,
+            "kendall_tau_macro_subject": tau_macro,
             "calibration_curve": calibration_curve(scores_df, m),
         }
-    norm = scores_df.copy()
-    norm_cols = []
-    for m in model_names:
-        valid = norm[m].dropna()
-        if valid.empty:
-            continue
-        mn, mx = valid.min(), valid.max()
-        nc = f"{m}_norm"
-        norm[nc] = (norm[m] - mn) / (mx - mn + 1e-8) if mx > mn else 0.5
-        norm_cols.append(nc)
-    if norm_cols:
-        ws = np.zeros(len(norm))
-        tw = 0.0
-        for m in model_names:
-            nc = f"{m}_norm"
-            if nc in norm.columns:
-                w = float(weights.get(m, 1.0))
-                ws += norm[nc].fillna(0.5).values * w
-                tw += w
-        norm["ensemble_score"] = ws / tw if tw > 0 else np.nan
-    else:
-        norm["ensemble_score"] = np.nan
+    norm = ensemble.normalize_scores(scores_df.copy(), model_names, weights,
+                                     normalization=normalization)
+    norm["ensemble_score"] = norm["avg_score"]
     acc, n, breakdown = pairwise_accuracy(norm, pairs_df, "ensemble_score")
     tau, rho = rank_correlation(norm, "ensemble_score")
+    tau_macro, rho_macro = rank_correlation_by_subject(norm, "ensemble_score")
     report["ensemble"] = {
         "weights": weights,
         "pairwise_acc": acc,
@@ -326,8 +492,11 @@ def evaluate_models(
         "per_subject": breakdown,
         "kendall_tau": tau,
         "spearman": rho,
+        "spearman_macro_subject": rho_macro,
+        "kendall_tau_macro_subject": tau_macro,
     }
-    report["calibration"] = calibrate_ensemble(scores_df, pairs_df, model_names, weights)
+    report["calibration"] = calibrate_ensemble(scores_df, pairs_df, model_names, weights,
+                                               normalization=normalization)
     return report
 
 
@@ -351,6 +520,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--score-cache", type=Path, default=None)
     p.add_argument("--max-pairs", type=int, default=None, help="Cap pairs used in evaluation")
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--prompt-mode", choices=["fixed", "positive", "negative", "full", "all"],
+                   default="fixed", help="Prompt resolution mode (same contract as scorer)")
+    p.add_argument("--prompt", type=str, default=DEFAULT_FIXED_PROMPT,
+                   help="Shared prompt used when --prompt-mode fixed")
+    p.add_argument("--skip-prompts", action="store_true")
+    p.add_argument("--normalization", choices=["minmax", "zscore", "robust_zscore", "rank"],
+                   default="zscore", help="Score normalization mode for ensemble aggregation")
     return p.parse_args(argv)
 
 
@@ -391,7 +567,10 @@ def main(argv=None) -> int:
         print(f"Dataset not found: {dataset_path}", file=sys.stderr)
         return 1
 
-    df = load_tiered_dataset(dataset_path)
+    df = load_tiered_dataset(dataset_path, prompt_mode=args.prompt_mode, prompt=args.prompt,
+                             workers=args.workers)
+    if args.skip_prompts:
+        df["prompt"] = common.GENERIC_PROMPT
     if df.empty:
         print("No tiered images found.", file=sys.stderr)
         return 1
@@ -414,7 +593,13 @@ def main(argv=None) -> int:
     if cache:
         cache.save()
 
-    report = evaluate_models(scores_df, pairs_df, selected, weights)
+    report = evaluate_models(scores_df, pairs_df, selected, weights,
+                             normalization=args.normalization)
+    report["prompt_mode"] = args.prompt_mode
+    report["prompt"] = args.prompt if args.prompt_mode == "fixed" else None
+    report["skip_prompts"] = bool(args.skip_prompts)
+    report["clustering_requested"] = None
+    report["clustering_effective"] = common.clustering_effective_method()
     output_dir = args.output.resolve() if args.output else dataset_path.parent / f"{dataset_path.name}_eval"
     output_dir.mkdir(parents=True, exist_ok=True)
     report_path = output_dir / "eval_report.json"

@@ -68,6 +68,30 @@ def test_pairwise_accuracy_skips_nan(tmp_path):
     assert np.isnan(acc)
 
 
+def test_folder_pairwise_accuracy_ties_are_order_invariant():
+    scores = {"a": 0.5, "b": 0.5}
+    forward = {"a": 1, "b": 2}
+    reverse = {"b": 2, "a": 1}
+    acc1, n1 = ev.folder_pairwise_accuracy(scores, forward)
+    acc2, n2 = ev.folder_pairwise_accuracy(scores, reverse)
+    assert n1 == n2 == 1
+    assert acc1 == acc2 == 0.5
+
+
+def test_pairwise_accuracy_ties_half_credit():
+    df = pd.DataFrame({
+        "file": ["a", "b"],
+        "subject": ["S1"] * 2,
+        "tier": [0, 1],
+        "prompt": ["p"] * 2,
+        "m": [0.5, 0.5],
+    })
+    pairs = ev.build_pairs(df)
+    acc, n, _ = ev.pairwise_accuracy(df, pairs, "m")
+    assert n == 1
+    assert acc == 0.5
+
+
 def test_folder_pairwise_accuracy_merges_top_good_folders():
     score_map = {"a": 10.0, "b": 11.0, "c": 5.0, "d": 1.0}
     folder_of = {"a": 7, "b": 6, "c": 2, "d": 0}
@@ -105,7 +129,8 @@ def test_calibration_curve(tmp_path):
     })
     curve = ev.calibration_curve(df, "m", bins=3)
     assert len(curve) >= 1
-    assert "mean_score" in curve[0]
+    assert "predicted_prob" in curve[0]
+    assert "observed_accuracy" in curve[0]
 
 
 def test_evaluate_models(tmp_path):
