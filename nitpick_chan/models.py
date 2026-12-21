@@ -286,7 +286,10 @@ def _enable_fp32_score_output(model: Any) -> None:
             vit = getattr(self.model, "vit", None)
             if vit is not None:
                 hiddens = vit(pixels).last_hidden_state[:, 0, :]
-                return self.classifier(hiddens.float()).squeeze()
+                logits = self.classifier(hiddens.float())
+                if logits.shape[-1] == 2:
+                    return (logits[:, 0] - logits[:, 1]).squeeze()
+                return logits.squeeze()
             return self.model(pixels).logits.float().squeeze()
 
         model.score = types.MethodType(score, model)
