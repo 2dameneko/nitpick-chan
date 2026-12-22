@@ -31,5 +31,7 @@ def load_model_config(path: Union[str, Path] = None) -> Tuple[Dict[str, Dict[str
         }
         if info.get("dtype"):
             registry[name]["dtype"] = str(info["dtype"])
+        if info.get("aspect_preserving"):
+            registry[name]["aspect_preserving"] = True
     presets = {k: list(v) for k, v in (data.get("presets", {}) or {}).items()}
     return registry, presets

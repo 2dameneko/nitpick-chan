@@ -54,8 +54,11 @@ def cache_context(
     """Return the inference fingerprint arguments shared by scorer and score_model."""
     cls_name = getattr(reg.get("class"), "__name__", str(reg.get("class", "")))
     repo = str(reg.get("repo", ""))
+    # aspect_preserving changes the effective image pipeline; include it only when
+    # set so cache keys of unflagged models stay byte-identical (no mass invalidation).
+    ap_flag = "|aspect" if reg.get("aspect_preserving") else ""
     preprocess_fp = hashlib.sha256(
-        f"{cls_name}|{repo}|{dtype or ''}|{max_side if max_side is not None else ''}".encode("utf-8")
+        f"{cls_name}|{repo}|{dtype or ''}|{max_side if max_side is not None else ''}{ap_flag}".encode("utf-8")
     ).hexdigest()
     return {
         "dtype": dtype,

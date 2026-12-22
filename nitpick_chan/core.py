@@ -12,6 +12,7 @@ from .models import (
     load_model,
     capture_transform,
     disable_model_transforms,
+    apply_aspect_preserving,
     load_image_tensor,
     prepare_image,
     prepare_batch,

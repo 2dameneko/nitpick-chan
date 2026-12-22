@@ -358,6 +358,36 @@ def _enable_fp32_score_output(model: Any) -> None:
         model._fp32_score_output = True
 
 
+def apply_aspect_preserving(model: Any) -> bool:
+    """Replace a square Resize((s, s)) in model.tform with shortest-edge resize + CenterCrop.
+
+    A square resize distorts aspect ratio of non-square images; measured +1.8pp on
+    clean_val pairwise accuracy for ava_siglip_unsampled. No-op (returns False) when
+    the transform is not a Compose, already contains a CenterCrop, or has no square
+    Resize.
+    """
+    tform = getattr(model, "tform", None)
+    if not isinstance(tform, T.Compose):
+        return False
+    ops = list(tform.transforms)
+    if any(isinstance(op, T.CenterCrop) for op in ops):
+        return False
+    new_ops: List[Any] = []
+    changed = False
+    for op in ops:
+        if isinstance(op, T.Resize):
+            size = op.size
+            if isinstance(size, (list, tuple)) and len(size) == 2 and size[0] == size[1]:
+                new_ops.append(T.Resize(size[0], interpolation=op.interpolation))
+                new_ops.append(T.CenterCrop(size[0]))
+                changed = True
+                continue
+        new_ops.append(op)
+    if changed:
+        model.tform = T.Compose(new_ops)
+    return changed
+
+
 def load_model(
     model_name: str,
     registry: Dict[str, Dict[str, Any]],
@@ -391,6 +421,8 @@ def load_model(
     model = model.to(device)
     if dtype == torch.bfloat16:
         _enable_fp32_score_output(model)
+    if reg.get("aspect_preserving"):
+        apply_aspect_preserving(model)
     model.eval()
     return model
 

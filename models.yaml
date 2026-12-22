@@ -54,6 +54,7 @@ models:
     repo: RE-N-Y/ava-rating-siglip-sampled-True
     multimodal: false
     default_weight: 0.72
+    aspect_preserving: true
   ava_dinov2:
     class: Dinov2AestheticScorer
     repo: RE-N-Y/ava-rating-dinov2-sampled-True
@@ -115,6 +116,7 @@ models:
     repo: RE-N-Y/ava-rating-siglip-sampled-False
     multimodal: false
     default_weight: 0.72
+    aspect_preserving: true
   ava_dinov2_unsampled:
     class: Dinov2AestheticScorer
     repo: RE-N-Y/ava-rating-dinov2-sampled-False
