@@ -132,3 +132,7 @@ presets:
   all: [pickscore, hpsv2, mps, imreward, siglip_pref, clip_pref, cyclereward, laion, shadow, ava_clip, ava_siglip, ava_dinov2, imreward_siglip, imreward_clip, imreward_dinov2]
   ensemble_top4: [ava_clip, laion, ava_siglip, neko_pickscore]
   ensemble_top5: [ava_clip_unsampled, laion, ava_siglip_unsampled, neko_pickscore, ava_dinov2_unsampled]
+  # 2026-12-22: production ensemble per 149-scene ablation + held-out verification.
+  # ava_dinov2_unsampled removed: its marginal effect was negative on every reference
+  # (train -0.60pp, combined -0.66pp, val -1.23pp, held-out -0.68pp acc). top5 kept for rollback.
+  ensemble_v2: [ava_clip_unsampled, ava_siglip_unsampled, laion, neko_pickscore]
