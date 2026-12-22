@@ -263,6 +263,49 @@ def _score_files(
     return results
 
 
+def _merge_cached_folder(
+    results: List[Dict],
+    all_files: List[Path],
+    all_prompts: List[str],
+    selected_models: List[str],
+    registry: Dict[str, Dict],
+    score_cache: core.ScoreCache,
+    dtype_name: str,
+    max_side: int,
+) -> List[Dict]:
+    """Extend freshly scored rows with cached raw scores of the rest of the folder.
+
+    Needed for --only-new / watch: normalization (folder z-score) and Jenks tiers
+    must see the whole folder, not just the 1-3 newly scored images.
+    """
+    by_path = {r["file"]: r for r in results}
+    added = 0
+    for f, prompt in zip(all_files, all_prompts):
+        key_path = str(f)
+        if key_path in by_path:
+            continue
+        row: Dict = {"file": key_path, "filename": f.name, "prompt": prompt}
+        complete = True
+        for model_name in selected_models:
+            reg = registry[model_name]
+            ckpt_fp = core.checkpoint_fingerprint(reg.get("repo", ""))
+            cache_key = core.make_cache_key_for(
+                f, model_name, reg, prompt if reg.get("multimodal", False) else "",
+                dtype=dtype_name, max_side=max_side, ckpt_fp=ckpt_fp)
+            cached = score_cache.get(cache_key)
+            if cached is None:
+                complete = False
+                break
+            row[model_name] = float(cached)
+        if complete:
+            results.append(row)
+            by_path[key_path] = row
+            added += 1
+    if added:
+        print(f"Only-new merge: +{added} cached file(s) included for folder-wide normalization.")
+    return results
+
+
 def _select_models(args: argparse.Namespace, registry: Dict[str, Dict], presets: Dict[str, List[str]]) -> Optional[List[str]]:
     if args.models:
         selected_models = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -414,8 +457,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         calibration = dict(calibration or {})
         calibration["normalization"] = args.normalization
 
-    def run_once(cur_files: List[Path], cur_prompts: List[str]) -> None:
+    def run_once(cur_files: List[Path], cur_prompts: List[str],
+                 merge: Optional[tuple] = None) -> None:
         results = _score_files(args, registry, selected_models, device, dtype, score_cache, cur_files, cur_prompts)
+        if merge is not None and score_cache is not None:
+            merge_files, merge_prompts = merge
+            results = _merge_cached_folder(results, merge_files, merge_prompts, selected_models,
+                                           registry, score_cache, dtype_name, args.max_side)
         if args.dry_run:
             print("\nDry run: skipping output writing.")
             print(json.dumps(results[:5], indent=2, ensure_ascii=False))
@@ -431,11 +479,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
         print(f"\nDone! Results: {output_dir}")
 
-    run_once(files, prompts)
+    run_once(files, prompts, merge=(all_files, prompts) if args.only_new else None)
 
     if args.watch and input_path.is_dir():
         # Watch tracks the full directory, not the only-new filtered subset.
         seen = {str(f.resolve()) for f in all_files}
+        known_files = list(all_files)
+        known_prompts = list(prompts)
         print(f"\nWatching {input_path} every {args.watch_interval}s. Press Ctrl+C to stop.")
         scoring_runs = 0
         try:
@@ -449,7 +499,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     continue
                 new_prompts = _extract_prompts_for(args, new)
                 print(f"\nFound {len(new)} new image(s); scoring...")
-                run_once(new, new_prompts)
+                known_files.extend(new)
+                known_prompts.extend(new_prompts)
+                run_once(new, new_prompts, merge=(known_files, known_prompts))
                 scoring_runs += 1
                 seen.update(str(f.resolve()) for f in new)
         except KeyboardInterrupt:
