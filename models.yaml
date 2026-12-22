@@ -130,6 +130,10 @@ presets:
   aesthetic: [laion, shadow, ava_clip, ava_siglip, ava_dinov2, imreward_siglip, imreward_clip, imreward_dinov2]
   preference: [pickscore, hpsv2, mps, imreward, siglip_pref, clip_pref, cyclereward]
   all: [pickscore, hpsv2, mps, imreward, siglip_pref, clip_pref, cyclereward, laion, shadow, ava_clip, ava_siglip, ava_dinov2, imreward_siglip, imreward_clip, imreward_dinov2]
+  # Frozen candidates for the prospective test (2026-12-23 reviews):
+  # baseline_top5 = ensemble_top5 (rollback), personalized_4 = ensemble_v2 (prod),
+  # generalist_3 = zero-shot only, no neko (direct check of neko's value on new scenes).
+  ensemble_generalist3: [ava_clip_unsampled, ava_siglip_unsampled, laion]
   ensemble_top4: [ava_clip, laion, ava_siglip, neko_pickscore]
   ensemble_top5: [ava_clip_unsampled, laion, ava_siglip_unsampled, neko_pickscore, ava_dinov2_unsampled]
   # 2026-12-22: production ensemble per 149-scene ablation + held-out verification.

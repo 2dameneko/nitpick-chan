@@ -27,3 +27,13 @@ def test_top5_kept_for_rollback_and_v2_bat_exists():
     assert "--preset ensemble_v2" in bat
     assert "ensemble_v2_calibration.json" in bat
     assert "neko_pickscore_muon_v2d" in bat
+
+
+def test_generalist3_frozen_candidate():
+    _, presets = core.load_model_config()
+    members = presets["ensemble_generalist3"]
+    assert members == ["ava_clip_unsampled", "ava_siglip_unsampled", "laion"]
+    cal = json.loads((ROOT / "ensemble_generalist3_calibration.json").read_text(encoding="utf-8"))
+    assert cal["normalization"] == "zscore"
+    assert set(cal["weights"]) == set(members)
+    assert all(w == 1.0 for w in cal["weights"].values())

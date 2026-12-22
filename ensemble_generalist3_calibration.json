@@ -1,0 +1,8 @@
+{
+  "normalization": "zscore",
+  "weights": {
+    "ava_clip_unsampled": 1.0,
+    "ava_siglip_unsampled": 1.0,
+    "laion": 1.0
+  }
+}
