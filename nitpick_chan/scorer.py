@@ -280,6 +280,7 @@ def _merge_cached_folder(
     """
     by_path = {r["file"]: r for r in results}
     added = 0
+    skipped = 0
     for f, prompt in zip(all_files, all_prompts):
         key_path = str(f)
         if key_path in by_path:
@@ -301,8 +302,14 @@ def _merge_cached_folder(
             results.append(row)
             by_path[key_path] = row
             added += 1
+        else:
+            skipped += 1
+    if skipped:
+        print(f"[Warn] Only-new merge: {skipped} file(s) skipped (incomplete cache); "
+              "they are excluded from folder-wide normalization.")
     if added:
-        print(f"Only-new merge: +{added} cached file(s) included for folder-wide normalization.")
+        print(f"Only-new merge: +{added} cached file(s) included for folder-wide normalization. "
+              "Tiers are recomputed on the full folder; previously sorted files may change tier.")
     return results
 
 

@@ -42,3 +42,21 @@ def test_merge_cached_folder_skips_incomplete(tmp_path):
                                      cache, "bfloat16", 1024)
     assert len(merged) == 1  # file0 incomplete (pickscore missing), not merged
     assert str(files[0]) not in {r["file"] for r in merged}
+
+
+def test_merge_cached_folder_warns_about_skipped_and_tier_recompute(tmp_path, capsys):
+    files = [_make(tmp_path / f"{i}.png", i) for i in range(2)]
+    registry, _ = nc.core.load_model_config()
+    model = "laion"
+    reg = registry[model]
+    cache = nc.core.ScoreCache(None)
+    # file0 fully cached -> merged; file1 not cached at all -> skipped with warning
+    k = nc.core.make_cache_key_for(files[0], model, reg, "", dtype="bfloat16", max_side=1024)
+    cache.set(k, 1.0)
+    results = []
+    merged = nc._merge_cached_folder(results, files, [""] * 2, [model], registry,
+                                     cache, "bfloat16", 1024)
+    assert len(merged) == 1
+    out = capsys.readouterr().out
+    assert "skipped" in out and "incomplete cache" in out
+    assert "previously sorted files may change tier" in out
