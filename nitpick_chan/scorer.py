@@ -17,6 +17,7 @@ import nitpick_chan.common as common
 import nitpick_chan.core as core
 import nitpick_chan.ensemble as ensemble
 import nitpick_chan.reporting as reporting
+import nitpick_chan.identity as identity
 
 DEFAULT_FIXED_PROMPT = "masterpiece, best quality, highly detailed"
 
@@ -79,6 +80,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--tier-labels", type=str, default=None, help="Comma-separated tier folder labels")
     p.add_argument("--calibration-file", type=Path, default=None, help="Calibration JSON produced by eval_scorer.py")
     p.add_argument("--html-report", action="store_true", help="Write an HTML report with thumbnails and score stats")
+    p.add_argument("--identity-reference", type=Path, default=None,
+                   help="JSON with reference face crops for character identity similarity (separate axis)")
+    p.add_argument("--identity-models-dir", type=Path, default=None,
+                   help="Directory with CCIP/detector/ACE models (default: models)")
+    p.add_argument("--identity-ccip-threshold", type=float, default=0.16)
+    p.add_argument("--identity-ace-threshold", type=float, default=0.45)
     p.add_argument("--watch", action="store_true", help="Watch input directory and score new images incrementally")
     p.add_argument("--watch-interval", type=float, default=5.0, help="Watch polling interval in seconds")
     p.add_argument("--watch-max-runs", type=int, default=None, help="Stop watch loop after N scoring runs (for tests)")
@@ -464,6 +471,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         calibration = dict(calibration or {})
         calibration["normalization"] = args.normalization
 
+    identity_scorer = None
+    if args.identity_reference:
+        ref_crops = identity.parse_reference(args.identity_reference)
+        models_dir = args.identity_models_dir or Path("models")
+        identity_scorer = identity.IdentityScorer(
+            models_dir=str(models_dir),
+            ccip_thr=args.identity_ccip_threshold,
+            ace_thr=args.identity_ace_threshold,
+        )
+        n_ref = identity_scorer.set_reference(ref_crops)
+        if n_ref == 0:
+            print("[Warn] identity reference empty or models missing; skipping identity scoring", file=sys.stderr)
+            identity_scorer = None
+        else:
+            print(f"Identity scorer ready: reference crops={n_ref}")
+
     def run_once(cur_files: List[Path], cur_prompts: List[str],
                  merge: Optional[tuple] = None) -> None:
         results = _score_files(args, registry, selected_models, device, dtype, score_cache, cur_files, cur_prompts)
@@ -471,6 +494,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             merge_files, merge_prompts = merge
             results = _merge_cached_folder(results, merge_files, merge_prompts, selected_models,
                                            registry, score_cache, dtype_name, args.max_side)
+        if identity_scorer is not None:
+            for row in results:
+                id_out = identity_scorer.score_image(row["file"])
+                row["identity_distance"] = id_out["identity_distance"]
+                row["identity_verdict"] = id_out["identity_verdict"]
+                row["identity_ace_cos"] = id_out["identity_ace_cos"]
+                row["face_count"] = id_out["face_count"]
         if args.dry_run:
             print("\nDry run: skipping output writing.")
             print(json.dumps(results[:5], indent=2, ensure_ascii=False))

@@ -124,10 +124,16 @@ def generate_html_report(df: pd.DataFrame, output_dir: Path, model_cols: List[st
         for m in model_cols:
             val = row.get(m, float("nan"))
             cells.append(f"{val:.4f}" if pd.notna(val) else "FAILED")
+        id_cells = ""
+        if "identity_verdict" in df.columns:
+            idv = str(row.get("identity_verdict", "no_face"))
+            dist = row.get("identity_distance", float("nan"))
+            dist_text = f"{dist:.4f}" if pd.notna(dist) else "n/a"
+            id_cells = f"<td>{html.escape(idv)}</td><td>{html.escape(dist_text)}</td>"
         rows_html.append(
             f"<tr><td><img src='{html.escape(src.as_uri())}' loading='lazy' style='max-height:80px'></td>"
             f"<td>{html.escape(src.name)}</td><td>{avg_text}</td>"
-            f"<td>{html.escape(', '.join(cells))}</td></tr>"
+            f"<td>{html.escape(', '.join(cells))}</td>{id_cells}</tr>"
         )
     stats: List[str] = []
     for m in model_cols:
@@ -141,7 +147,9 @@ def generate_html_report(df: pd.DataFrame, output_dir: Path, model_cols: List[st
         "<style>body{font-family:sans-serif;margin:20px}table{border-collapse:collapse}"
         "td,th{border:1px solid #ddd;padding:4px 8px}</style></head><body>"
         f"<h1>nitpick-chan scoring report</h1><p>Images: {len(df)}</p><ul>{''.join(stats)}</ul>"
-        "<table><thead><tr><th>Thumbnail</th><th>File</th><th>Avg score</th><th>Per-model raw scores</th></tr></thead>"
+        "<table><thead><tr><th>Thumbnail</th><th>File</th><th>Avg score</th><th>Per-model raw scores</th>"
+        + ("<th>Identity verdict</th><th>Identity distance</th>" if "identity_verdict" in df.columns else "")
+        + "</tr></thead>"
         f"<tbody>{''.join(rows_html)}</tbody></table></body></html>"
     )
     path = output_dir / "report.html"

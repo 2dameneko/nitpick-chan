@@ -118,6 +118,11 @@ def save_outputs(
                         f.write(f"{m:<20} {row[m]:7.4f}    {row[f'{m}_norm']:.4f}    {effective_weights.get(m, 1.0):.2f}\n")
                     else:
                         f.write(f"{m:<20} {'FAILED':<10} {'FAILED':<10} {'N/A':<10}\n")
+                if "identity_verdict" in df.columns:
+                    idv = row.get("identity_verdict", "no_face")
+                    dist = row.get("identity_distance", float("nan"))
+                    dist_text = f"{dist:.4f}" if pd.notna(dist) else "n/a"
+                    f.write(f"{'-'*50}\nIdentity similarity: {idv} (distance={dist_text})\n")
         print(f"Saved TXT reports: {txt_dir}")
 
     summary: Dict[str, object] = {
