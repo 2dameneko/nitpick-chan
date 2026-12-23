@@ -495,8 +495,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             results = _merge_cached_folder(results, merge_files, merge_prompts, selected_models,
                                            registry, score_cache, dtype_name, args.max_side)
         if identity_scorer is not None:
-            for row in results:
-                id_out = identity_scorer.score_image(row["file"])
+            id_outs = identity_scorer.score_images([row["file"] for row in results])
+            for row, id_out in zip(results, id_outs):
                 row["identity_distance"] = id_out["identity_distance"]
                 row["identity_verdict"] = id_out["identity_verdict"]
                 row["identity_ace_cos"] = id_out["identity_ace_cos"]
