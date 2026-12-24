@@ -25,12 +25,14 @@ model = AutoModel.from_pretrained(model_id, subfolder="muon-v2d", torch_dtype=to
 processor = AutoProcessor.from_pretrained(model_id, subfolder="muon-v2d")
 ```
 
-The `muon-v2d` checkpoint is also the PickScore slot of the built-in `ensemble_top5`
-preset (`score_by_ensemble_top5.bat`, pointing at a local `models/neko_pickscore_muon_v2d/best_model`).
+The `muon-v2d` checkpoint is also the PickScore slot of the production `ensemble_v2` preset
+(`score_by_ensemble_v2.bat`). It is the default `neko_pickscore` entry in `models.yaml`
+(`repo: 2dameneko/neko-pickscore/muon-v2d`), so all scoring loads it straight from Hugging
+Face — no local model files needed.
 
 ---
 
-## The Pipeline (5 Scripts)
+## The Pipeline (6 Scripts)
 
 ### 1. `generate_pairs.py` (Dataset Converter)
 Converts a manually sorted, hierarchical folder structure into a pairwise preference dataset (CSV).
@@ -62,6 +64,9 @@ A batch image scorer built on top of the `imscore` library.
 * **Reports:** TXT reports written to `output_dir/txt/` (not next to source images); prompts optional via `--include-prompts`.
 * **Calibration:** `--calibration-file` from `eval_scorer.py` applies calibrated ensemble weights; a calibration JSON may also set `"normalization": "zscore"` to standardize each model column before applying weights (default is per-column min-max).
 * **Extras:** `--list-models`, `--model-info`, `--strict-models`, `--config`, `--html-report`, `--top-k`, `--min-score`, `--dry-run`, `--watch`.
+* **Identity (optional):** `--identity-reference references/identity_reference.npz` adds `identity_distance` /
+  `identity_verdict` / `face_count` columns to the reports (separate axis; never part of `avg_score`).
+  For sorting purely by similarity use `sort_by_identity.bat`.
 
 ### 4. `eval_scorer.py` (Evaluation & Calibration)
 Evaluates scorers on a tiered dataset (e.g. `./tiered_dataset`):
@@ -71,10 +76,26 @@ Evaluates scorers on a tiered dataset (e.g. `./tiered_dataset`):
 * logistic-regression calibration of ensemble weights (symmetrized pairwise examples)
 * outputs `eval_report.json`, `eval_scores.csv`, `calibration.json`.
 
-### 5. Shared package `nitpick_chan/`
+### 5. `sort_identity.py` (Character Similarity Sorter)
+Sorts images by how similar the character is to a reference set — a **separate axis from
+aesthetics** (it never affects `avg_score` of the ensemble).
+* **How it works:** anime face detector (`deepghs/anime_face_detection`) finds faces; CCIP
+  (`deepghs/ccip_onnx`) scores each face crop against reference features; verdict per image =
+  best face's median CCIP distance. Verdicts: `similar` (≤0.16) / `doubtful` (≤0.24) /
+  `not_similar`; images without faces go to `no_face/`.
+* **Output:** `identity_tiers/identity_01 … identity_10` (higher number = MORE similar,
+  like aesthetic tiers) + `no_face/` + `identity_results.csv`.
+* **Reference:** `references/identity_reference.npz` — precomputed CCIP features of curated
+  reference crops (~30 KB of numbers, committed; the crop images themselves stay local).
+  Rebuild after re-marking references with `make_identity_reference.py`.
+* **Models:** auto-download from Hugging Face on first run (standard HF cache); a local
+  `models/` dir overrides. GPU via `onnxruntime-gpu` (CUDA EP), automatic CPU fallback.
+
+### 6. Shared package `nitpick_chan/`
 * `metadata.py` — prompt/metadata extraction (ComfyUI API/UI, A1111, EXIF PNG/WEBP/JPEG), image inspection.
 * `files.py` — image discovery, tier parsing.
 * `clustering.py` — clustering boundaries and tier assignment.
+* `identity.py` — character identity similarity (face detection + CCIP, GPU ORT with CPU fallback, feature npz save/load).
 * `models.py` — model loading, per-model preprocessing, lazy image loading, scoring loop.
 * `registry.py` — model registry loading from `models.yaml`.
 * `cache.py` — score cache / incremental scoring.
@@ -84,6 +105,7 @@ Evaluates scorers on a tiered dataset (e.g. `./tiered_dataset`):
 * `dataset.py` — pairwise preference dataset generation.
 * `training.py` — PickScore fine-tuning (AdamW/Muon).
 * `evaluation.py` — evaluation and calibration harness.
+* `monitoring.py` — run monitoring/logging helpers.
 * `scorer.py` — scorer CLI/orchestration.
 * `common.py`, `core.py` — backward-compatible facades.
 * `models.yaml` — model registry and presets (no hardcoded registry in code).
@@ -108,12 +130,16 @@ install.bat
 * embeds/downloads a managed Python (default 3.12.9) via `uv` if available, so you do not depend on the system Python version;
 * creates `venv` (self-contained, on top of embedded `python_embeded`; override with `--venv`);
 * installs CUDA `torch==2.14.1+cu130` / `torchvision==0.29.1+cu130` from PyTorch index (or `--cpu` for CPU wheels);
-* installs pinned `requirements.txt` (transformers 4.53.3, tokenizers 0.21.4, huggingface-hub 0.36.2, imscore 0.0.11, bitsandbytes 0.51.0, pytorch_optimizer 4.1.1, etc.);
+* installs pinned `requirements.txt` (transformers 4.53.3, imscore 0.0.11, onnxruntime-gpu 1.32.0, bitsandbytes 0.51.0, pytorch_optimizer 4.1.1, etc.);
 * verifies key imports.
+
+All scoring/identity models are fetched from Hugging Face on demand (into the standard HF
+cache) — the repo itself contains no model weights.
 
 `requirements.txt` (pinned):
 
 ```text
+numpy>=2.5.5
 transformers==4.53.3
 tokenizers==0.21.4
 huggingface-hub==0.36.2
@@ -126,6 +152,7 @@ tqdm==4.70.2
 imscore==0.0.11
 open-clip-torch==4.3.0
 Pillow==12.3.0
+onnxruntime-gpu==1.32.0
 jenkspy==0.4.1
 scikit-learn==1.7.2
 scipy==1.18.1
@@ -151,6 +178,9 @@ python nitpick-chan.py ./path/to/your/images --preset aesthetic --mode both --ti
 ```
 *This will score your images using LAION Aesthetic, Shadow, and AVA models, then automatically copy them into 4 tiered folders based on their visual appeal.*
 
+For the owner's personal taste ranking use `--preset ensemble_v2 --calibration-file ensemble_v2_calibration.json`
+(or `score_by_ensemble_v2.bat`) — 3 zero-shot aesthetic models plus `neko_pickscore muon-v2d`, all loaded from Hugging Face.
+
 ### Smart Prompt Extraction for Multimodal Models
 Models like PickScore, HPSv2, and ImageReward are **multimodal**—they evaluate how well an image aligns with its text prompt.
 
@@ -166,6 +196,24 @@ Per-image metadata extraction remains available via `--prompt-mode positive|nega
 * **EXIF PNG/WEBP/JPEG** tags.
 
 *Tip: Keep your metadata intact when exporting images from your UI for the best multimodal scoring results!*
+
+---
+
+## Windows .bat Wrappers
+
+All bats run from their own folder, resolve `venv`/`.venv`/system Python automatically and
+pin `CUDA_VISIBLE_DEVICES=0`; drop a folder onto a bat (drag & drop) to process it.
+
+| Bat | What it does |
+|---|---|
+| `install.bat` | one-shot dependency install (`install_deps.py`, uv + embedded Python) |
+| `score_by_ensemble_v2.bat` | **production taste ranking**: 4-slot ensemble, all weights from HF, 10 tiers + HTML/CSV/TXT reports |
+| `scoreby_by_neko_pickcore.bat` | single-model ranking with `neko_pickscore` (default `muon-v2d` from HF) |
+| `scoreby_by_neko_pickcore_v1.bat` | same, `muon-v1` checkpoint |
+| `score_by_aesthetic_ensemble.bat` | general-purpose `aesthetic` preset (zero-shot models) |
+| `sort_by_identity.bat` | sort by character similarity (`identity_10` = most similar; `no_face/` separate) |
+| `train_dataset_prepare.bat` | tiered folders → `dataset_train.csv` / `dataset_val.csv` |
+| `train_pickscore.bat` | fine-tune PickScore on your dataset |
 
 ---
 
@@ -217,6 +265,13 @@ python train_pickscore.py \
 Muon uses Newton–Schulz orthogonalization on 2D weight matrices; biases/norms stay in an AdamW group. Install `pytorch_optimizer` (done by `install_deps.py`).
 
 ### Step 3: Score and Sort Images with Your Custom Model
+From Hugging Face (default `neko_pickscore` = `muon-v2d`, or point at another subfolder):
+```bash
+python nitpick-chan.py ./path/to/generations --models neko_pickscore --mode both --tiers 5
+python nitpick-chan.py ./path/to/generations --models neko_pickscore \
+  --custom-model-repo 2dameneko/neko-pickscore/muon-v1 --mode both --tiers 5
+```
+Or from a local checkpoint (offline):
 ```bash
 python nitpick-chan.py ./path/to/generations \
   --models neko_pickscore \
