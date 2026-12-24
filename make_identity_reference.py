@@ -2,7 +2,10 @@
 """Build precomputed identity reference features (.npz) from face crops JSON.
 
 Images stay local (datasets/ is gitignored); the npz holds CCIP feats + ACE embs (~50 KB)
-and can be committed. Identity scoring then works without the reference crop images.
+and is committed under references/. Identity scoring then works without the reference crop
+images. Rebuild after re-marking good folders:
+    python make_identity_reference.py --crops-json datasets/my_dataset/identity_reference.json \
+        --out references/identity_reference.npz
 """
 import argparse
 import json

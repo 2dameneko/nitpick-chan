@@ -4,7 +4,7 @@ set "CUDA_VISIBLE_DEVICES=0"
 set "PY=venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
-"%PY%" sort_identity.py %1 --output "%~dp0%~n1_identity_sorted" --tiers 10 --reference "%~dp0identity_reference.npz" --models-dir "%~dp0models" --ccip-threshold 0.16 --ace-threshold 0.45 --clustering jenks
+"%PY%" sort_identity.py %1 --output "%~dp0%~n1_identity_sorted" --tiers 10 --reference "%~dp0references\identity_reference.npz" --models-dir "%~dp0models" --ccip-threshold 0.16 --ace-threshold 0.45 --clustering jenks
 if errorlevel 1 (
     echo Sorting failed.
     pause
