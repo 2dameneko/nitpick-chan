@@ -8,6 +8,7 @@ not_similar, with calibrated thresholds (CCIP 0.16, ACE 0.45 for this generator)
 """
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,11 +20,12 @@ try:
 except ImportError:  # pragma: no cover
     ort = None
 
-CCIP_FEAT = "ccip-caformer-24-randaug-pruned/model_feat.onnx"
-CCIP_METRICS = "ccip-caformer-24-randaug-pruned/model_metrics.onnx"
-CCIP_METRICS_JSON = "ccip-caformer-24-randaug-pruned/metrics.json"
-DET_MODEL = "face_detect_v1.4_s/model.onnx"
-DET_THRESHOLD = "face_detect_v1.4_s/threshold.json"
+# HF sources for identity models; local models/ dir (if present) overrides them.
+CCIP_REPO = "deepghs/ccip_onnx"
+CCIP_SUB = "ccip-caformer-24-randaug-pruned"
+DET_REPO = "deepghs/anime_face_detection"
+DET_SUB = "face_detect_v1.4_s"
+ACE_REPO = "Be-Un-Merre-Human/Anime-Character-Embedder"
 ACE_DIR = "anime_char_embedder"
 
 DEFAULT_CCIP_THR = 0.16
@@ -75,6 +77,17 @@ def parse_reference(path_or_list: Any) -> List[str]:
     if isinstance(data, list):
         return [str(c) for c in data]
     return []
+
+
+def _hf_snapshot(repo: str, patterns: Optional[List[str]] = None) -> Optional[Path]:
+    """Fetch model files from HuggingFace hub into the standard HF cache (one-time)."""
+    try:
+        from huggingface_hub import snapshot_download
+        print(f"Downloading {repo} from HuggingFace (one-time)...", flush=True)
+        return Path(snapshot_download(repo, allow_patterns=patterns))
+    except Exception as exc:
+        print(f"[Warn] HF download failed for {repo}: {exc}", file=sys.stderr)
+        return None
 
 
 def _bounded(img: Image.Image, size: int = MAX_CROP_SIDE) -> Image.Image:
@@ -148,6 +161,7 @@ class IdentityScorer:
         self._ace_model = None
         self._ace_cfg = None
         self._ace_deps = None
+        self._ace_model_dir = None
         self._ref_feat = None
         self._ref_emb = None
         self._ref_n = 0
@@ -170,11 +184,22 @@ class IdentityScorer:
         if ort is None:
             return False
         self._ensure_cudnn_path()
-        feat_path = self.models_dir / "ccip" / CCIP_FEAT
-        met_path = self.models_dir / "ccip" / CCIP_METRICS
-        det_path = self.models_dir / "anime_face_detection" / DET_MODEL
-        if not feat_path.exists() or not met_path.exists() or not det_path.exists():
-            return False
+        # Local models/ dir overrides; otherwise auto-download from HF into the hub cache.
+        ccip_dir = self.models_dir / "ccip" / CCIP_SUB
+        if not ((ccip_dir / "model_feat.onnx").exists() and (ccip_dir / "model_metrics.onnx").exists()):
+            snap = _hf_snapshot(CCIP_REPO, [f"{CCIP_SUB}/model_feat.onnx", f"{CCIP_SUB}/model_metrics.onnx"])
+            if snap is None:
+                return False
+            ccip_dir = snap / CCIP_SUB
+        det_dir = self.models_dir / "anime_face_detection" / DET_SUB
+        if not (det_dir / "model.onnx").exists():
+            snap = _hf_snapshot(DET_REPO, [f"{DET_SUB}/model.onnx", f"{DET_SUB}/threshold.json"])
+            if snap is None:
+                return False
+            det_dir = snap / DET_SUB
+        feat_path = ccip_dir / "model_feat.onnx"
+        met_path = ccip_dir / "model_metrics.onnx"
+        det_path = det_dir / "model.onnx"
         # GPU first (onnxruntime-gpu), automatic CPU fallback if CUDA EP unavailable.
         # kSameAsRequested arena + limited cuDNN workspace keep VRAM low.
         cuda_opts = {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_use_max_workspace": "0"}
@@ -182,7 +207,7 @@ class IdentityScorer:
         self._feat_sess = ort.InferenceSession(str(feat_path), providers=providers)
         self._met_sess = ort.InferenceSession(str(met_path), providers=providers)
         self._det_sess = ort.InferenceSession(str(det_path), providers=providers)
-        thr_path = self.models_dir / "anime_face_detection" / DET_THRESHOLD
+        thr_path = det_dir / "threshold.json"
         self._det_thr = 0.307
         if thr_path.exists():
             try:
@@ -194,13 +219,18 @@ class IdentityScorer:
     def _try_ace(self) -> bool:
         """ACE (DINOv3 LoRA) requires transformers 5.x (dinov3_vit); main venv has 4.53.
         Run ACE in a separate subprocess with PYTHONPATH=models/dinov3_deps so main venv stays
-        compatible with imscore models (SiglipVisionModel.vision_model)."""
+        compatible with imscore models (SiglipVisionModel.vision_model). Model weights:
+        local models/anime_char_embedder overrides, otherwise HF cache."""
         ace_dir = self.models_dir / ACE_DIR
-        if not ace_dir.exists():
-            return False
+        if not (ace_dir / "config.json").exists():
+            snap = _hf_snapshot(ACE_REPO)
+            if snap is None:
+                return False
+            ace_dir = snap
         deps_dir = self.models_dir / "dinov3_deps"
         if not deps_dir.exists():
             return False
+        self._ace_model_dir = str(ace_dir)
         self._ace_deps = str(deps_dir)
         return True
 
@@ -215,6 +245,8 @@ class IdentityScorer:
             return np.zeros((0, 512), dtype=np.float32)
         env = os.environ.copy()
         env["PYTHONPATH"] = deps + os.pathsep + str(Path(__file__).resolve().parents[1])
+        if self._ace_model_dir:
+            env["NITPICK_ACE_DIR"] = self._ace_model_dir
         tmp_dir = Path(tempfile.mkdtemp(prefix="ace_"))
         try:
             if paths is None:
@@ -227,10 +259,11 @@ class IdentityScorer:
             paths_json.write_text(json.dumps(paths), encoding="utf-8")
             out_npy = tmp_dir / "embs.npy"
             code = (
-                "import json, sys, numpy as np, torch\n"
+                "import json, os, sys, numpy as np, torch\n"
                 "from PIL import Image\n"
                 "from transformers import AutoModel\n"
-                "m = AutoModel.from_pretrained('models/anime_char_embedder', trust_remote_code=True, local_files_only=True)\n"
+                "ace_dir = os.environ.get('NITPICK_ACE_DIR', 'models/anime_char_embedder')\n"
+                "m = AutoModel.from_pretrained(ace_dir, trust_remote_code=True, local_files_only=True)\n"
                 "cfg = m.config\n"
                 "mean = torch.tensor(cfg.normalize_mean).view(3,1,1); std = torch.tensor(cfg.normalize_std).view(3,1,1)\n"
                 "paths = json.loads(open(sys.argv[1], encoding='utf-8').read())\n"

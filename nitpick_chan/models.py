@@ -55,6 +55,20 @@ def _extract_feature_tensor(output: Any) -> torch.Tensor:
     raise TypeError(f"Unsupported feature output type: {type(output).__name__}")
 
 
+def split_repo_subfolder(repo: str) -> Tuple[str, Optional[str]]:
+    """Split "owner/name/subfolder" HF references into (repo_id, subfolder).
+
+    Local paths (existing dirs, Windows drives) and plain owner/name repos return (repo, None).
+    """
+    p = str(repo)
+    if Path(p).exists():
+        return p, None
+    parts = p.split("/")
+    if len(parts) >= 3 and all(parts[:2]) and ":" not in parts[0]:
+        return "/".join(parts[:2]), "/".join(parts[2:])
+    return p, None
+
+
 class CustomPickScorer:
     """PickScore wrapper with canonical CLIP preprocessing."""
 
@@ -83,17 +97,22 @@ class CustomPickScorer:
             model_kwargs["local_files_only"] = True
         if cache_dir:
             model_kwargs["cache_dir"] = cache_dir
-        model = AutoModel.from_pretrained(repo, **model_kwargs)
+        repo_id, subfolder = split_repo_subfolder(repo)
+        if subfolder:
+            model_kwargs["subfolder"] = subfolder
+        model = AutoModel.from_pretrained(repo_id, **model_kwargs)
         proc_kwargs: Dict[str, Any] = {"use_fast": False}
         if local_files_only:
             proc_kwargs["local_files_only"] = True
         if cache_dir:
             proc_kwargs["cache_dir"] = cache_dir
+        if subfolder:
+            proc_kwargs["subfolder"] = subfolder
         try:
-            processor = AutoProcessor.from_pretrained(repo, **proc_kwargs)
+            processor = AutoProcessor.from_pretrained(repo_id, **proc_kwargs)
         except (TypeError, ValueError):
             proc_kwargs.pop("use_fast", None)
-            processor = AutoProcessor.from_pretrained(repo, **proc_kwargs)
+            processor = AutoProcessor.from_pretrained(repo_id, **proc_kwargs)
         return cls(model, processor)
 
     def to(self, device=None, dtype=None):

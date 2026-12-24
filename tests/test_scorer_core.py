@@ -69,6 +69,22 @@ def test_custom_pick_scorer_to_accepts_dtype():
     assert next(sc.model.parameters()).device.type == "cpu"
 
 
+def test_split_repo_subfolder(tmp_path):
+    from nitpick_chan import models
+
+    # plain HF repo: unchanged
+    assert models.split_repo_subfolder("RE-N-Y/laion-aesthetic") == ("RE-N-Y/laion-aesthetic", None)
+    # repo with subfolder variant (neko_pickscore muon-v2d)
+    assert models.split_repo_subfolder("2dameneko/neko-pickscore/muon-v2d") == ("2dameneko/neko-pickscore", "muon-v2d")
+    # Windows local paths (backslashes and forward slashes with drive letter) are not split
+    assert models.split_repo_subfolder("E:\\models\\best_model") == ("E:\\models\\best_model", None)
+    assert models.split_repo_subfolder("E:/models/x/best_model") == ("E:/models/x/best_model", None)
+    # existing local dirs win over repo parsing
+    local = tmp_path / "best_model"
+    local.mkdir()
+    assert models.split_repo_subfolder(str(local)) == (str(local), None)
+
+
 def test_enable_fp32_score_output_keeps_head_precision():
     import types
     import torch.nn as nn

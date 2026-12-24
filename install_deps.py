@@ -115,6 +115,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--cpu", action="store_true", help="Install CPU torch wheels instead of CUDA")
     parser.add_argument("--no-python-install", action="store_true", help="Do not download/install embedded Python")
     parser.add_argument("--requirements", type=Path, default=ROOT / "requirements.txt")
+    parser.add_argument("--skip-identity-deps", action="store_true",
+                        help="Do not install models/dinov3_deps (transformers 5.x shadow env for ACE)")
     parser.add_argument("--skip-torch", action="store_true", help="Skip torch/torchvision installation")
     return parser.parse_args(argv)
 
@@ -156,6 +158,20 @@ def main(argv=None) -> int:
         _pip_install(uv, venv_py, ["-r", str(args.requirements)])
     else:
         print(f"[Warn] requirements file not found: {args.requirements}", file=sys.stderr)
+
+    # ACE (identity) shadow env: Anime-Character-Embedder needs transformers 5.x (dinov3_vit);
+    # main venv stays on 4.53 for imscore. Installed isolated under models/dinov3_deps and
+    # shadowed via PYTHONPATH in the ACE subprocess (nitpick_chan/identity.py).
+    if not args.skip_identity_deps:
+        shadow = ROOT / "models" / "dinov3_deps"
+        if any(shadow.glob("transformers-5*.dist-info")):
+            print("models/dinov3_deps already installed, skipping.")
+        else:
+            shadow.mkdir(parents=True, exist_ok=True)
+            _pip_install(uv, venv_py, [
+                "--target", str(shadow), "--upgrade",
+                "transformers==5.27.1", "numpy==2.5.5",
+            ])
 
     # Ensure torch/torchvision are present if skipped (e.g. venv already has them).
     if args.skip_torch:

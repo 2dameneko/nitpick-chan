@@ -55,6 +55,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    default=None, help="Score normalization mode (overrides calibration normalization)")
     p.add_argument("--debug", action="store_true")
     p.add_argument("--custom-model-path", type=str, default=None)
+    p.add_argument("--custom-model-repo", type=str, default=None,
+                   help="HuggingFace repo overriding neko_pickscore, optional subfolder: owner/name/subfolder")
     p.add_argument("--list-models", action="store_true")
     p.add_argument("--model-info", type=str, default=None)
     p.add_argument("--strict-models", action="store_true")
@@ -440,6 +442,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 selected_models.append("neko_pickscore")
         else:
             print(f"[Warn] Local path '{args.custom_model_path}' not found. Using default HuggingFace repo.", file=sys.stderr)
+
+    if args.custom_model_repo and not (args.custom_model_path and Path(args.custom_model_path).is_dir()):
+        print(f"\nOverriding 'neko_pickscore' with HuggingFace repo: {args.custom_model_repo}")
+        registry["neko_pickscore"]["repo"] = args.custom_model_repo
+        if "neko_pickscore" not in selected_models and args.models is None and args.preset is None:
+            selected_models.append("neko_pickscore")
 
     weights = resolve_weights(args, selected_models, registry)
 

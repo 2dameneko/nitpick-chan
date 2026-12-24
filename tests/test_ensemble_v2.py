@@ -26,7 +26,10 @@ def test_top5_kept_for_rollback_and_v2_bat_exists():
     bat = (ROOT / "score_by_ensemble_v2.bat").read_text(encoding="utf-8")
     assert "--preset ensemble_v2" in bat
     assert "ensemble_v2_calibration.json" in bat
-    assert "neko_pickscore_muon_v2d" in bat
+    # models come from HuggingFace (as in the old version), not from a local models/ dir
+    assert "custom-model-path" not in bat
+    registry, _ = core.load_model_config()
+    assert registry["neko_pickscore"]["repo"] == "2dameneko/neko-pickscore/muon-v2d"
 
 
 def test_generalist3_frozen_candidate():

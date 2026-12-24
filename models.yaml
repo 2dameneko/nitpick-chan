@@ -77,7 +77,7 @@ models:
     default_weight: 0.80
   neko_pickscore:
     class: CustomPickScorer
-    repo: 2dameneko/neko-pickscore
+    repo: 2dameneko/neko-pickscore/muon-v2d
     multimodal: true
     default_weight: 1.0
   evalmuse:
