@@ -71,7 +71,7 @@ def main(argv=None):
     for row_idx, (_, row) in enumerate(df.iterrows()):
         src = Path(row["file"])
         ti = tier_indices[row_idx]
-        if ti is None or (isinstance(ti, float) and np.isnan(ti)):
+        if ti is None or ti < 0 or (isinstance(ti, float) and np.isnan(ti)):
             ddir = output_dir / "no_face"
         else:
             ddir = hdir / f"identity_{int(ti) + 1:02d}"

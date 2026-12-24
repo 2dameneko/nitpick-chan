@@ -139,17 +139,34 @@ class IdentityScorer:
         self._ref_emb = None
         self._ref_n = 0
 
+    @staticmethod
+    def _ensure_cudnn_path() -> None:
+        """Add torch's lib dir to PATH so onnxruntime-gpu can find cudnn64_9.dll (bundled by torch)."""
+        import os
+        try:
+            import torch
+            torch_lib = Path(torch.__file__).resolve().parent / "lib"
+            if (torch_lib / "cudnn64_9.dll").exists():
+                p = os.environ.get("PATH", "")
+                if str(torch_lib) not in p.split(os.pathsep):
+                    os.environ["PATH"] = str(torch_lib) + os.pathsep + p
+        except Exception:
+            pass
+
     def _load(self) -> bool:
         if ort is None:
             return False
+        self._ensure_cudnn_path()
         feat_path = self.models_dir / "ccip" / CCIP_FEAT
         met_path = self.models_dir / "ccip" / CCIP_METRICS
         det_path = self.models_dir / "anime_face_detection" / DET_MODEL
         if not feat_path.exists() or not met_path.exists() or not det_path.exists():
             return False
-        self._feat_sess = ort.InferenceSession(str(feat_path), providers=["CPUExecutionProvider"])
-        self._met_sess = ort.InferenceSession(str(met_path), providers=["CPUExecutionProvider"])
-        self._det_sess = ort.InferenceSession(str(det_path), providers=["CPUExecutionProvider"])
+        # GPU first (onnxruntime-gpu), automatic CPU fallback if CUDA EP unavailable.
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self._feat_sess = ort.InferenceSession(str(feat_path), providers=providers)
+        self._met_sess = ort.InferenceSession(str(met_path), providers=providers)
+        self._det_sess = ort.InferenceSession(str(det_path), providers=providers)
         thr_path = self.models_dir / "anime_face_detection" / DET_THRESHOLD
         self._det_thr = 0.307
         if thr_path.exists():
@@ -282,12 +299,19 @@ class IdentityScorer:
                 out["identity_ace_cos"] = cos
         return out
 
-    def score_images(self, paths: List[str]) -> List[Dict[str, Any]]:
-        """Batch scoring: ACE computed once for all crops in one subprocess call."""
+    def score_images(self, paths: List[str], progress_every: int = 25) -> List[Dict[str, Any]]:
+        """Batch scoring: ACE computed once for all crops in one subprocess call.
+        Prints progress every `progress_every` images (0 disables)."""
+        import time
         outs = []
         all_crops = []
         crop_map = []
-        for p in paths:
+        t0 = time.time()
+        for i, p in enumerate(paths):
+            if progress_every and (i + 1) % progress_every == 0:
+                el = time.time() - t0
+                eta = el / (i + 1) * (len(paths) - i - 1)
+                print(f"  identity: {i + 1}/{len(paths)} ({el:.0f}s elapsed, ~{eta:.0f}s left)", flush=True)
             out = {"identity_distance": float("nan"), "identity_verdict": "no_face",
                    "identity_ace_cos": float("nan"), "face_count": 0}
             outs.append(out)

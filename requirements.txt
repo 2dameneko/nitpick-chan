@@ -18,6 +18,10 @@ tqdm==4.70.2
 imscore==0.0.11
 open-clip-torch==4.3.0
 Pillow==12.3.0
+# Identity similarity (CCIP + anime face detector): GPU runtime; falls back to CPU
+# automatically if CUDAExecutionProvider is unavailable. cuDNN 9 DLLs are taken from
+# torch's lib dir (identity.py adds it to PATH).
+onnxruntime-gpu==1.32.0
 jenkspy==0.4.1
 scikit-learn==1.7.2
 scipy==1.18.1

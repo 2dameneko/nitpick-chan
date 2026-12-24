@@ -1,5 +1,6 @@
 @echo off
 cd /d "%~dp0"
+set "CUDA_VISIBLE_DEVICES=0"
 set "PY=venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
