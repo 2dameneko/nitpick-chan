@@ -41,10 +41,10 @@ def main(argv=None):
         return 0
     print(f"Found {len(files)} images")
 
-    ref_crops = identity.parse_reference(args.reference)
+    ref_crops = args.reference
     scorer = identity.IdentityScorer(models_dir=str(args.models_dir),
                                      ccip_thr=args.ccip_threshold, ace_thr=args.ace_threshold)
-    n_ref = scorer.set_reference(ref_crops)
+    n_ref = identity.attach_reference(scorer, ref_crops)
     if n_ref == 0:
         print("[Error] identity reference empty or models missing.", file=sys.stderr)
         return 1

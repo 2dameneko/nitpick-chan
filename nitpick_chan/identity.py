@@ -51,6 +51,18 @@ def verdict_ace(cos: float, thr: float = DEFAULT_ACE_THR) -> str:
     return "not_similar"
 
 
+def is_feature_reference(path: Any) -> bool:
+    """True if reference path is a precomputed feature npz (no crops needed at runtime)."""
+    return str(path).lower().endswith(".npz")
+
+
+def attach_reference(scorer: "IdentityScorer", path_or_list: Any) -> int:
+    """Set scorer reference from crops JSON/list (computes features) or npz (precomputed)."""
+    if isinstance(path_or_list, (str, Path)) and is_feature_reference(path_or_list):
+        return scorer.load_reference_features(path_or_list)
+    return scorer.set_reference(parse_reference(path_or_list))
+
+
 def parse_reference(path_or_list: Any) -> List[str]:
     """Parse reference crops: JSON list of crop paths or dict with 'reference_crops'."""
     if isinstance(path_or_list, (list, tuple)):
@@ -135,6 +147,7 @@ class IdentityScorer:
         self._det_sess = None
         self._ace_model = None
         self._ace_cfg = None
+        self._ace_deps = None
         self._ref_feat = None
         self._ref_emb = None
         self._ref_n = 0
@@ -198,6 +211,8 @@ class IdentityScorer:
         import sys
         import tempfile
         deps = self._ace_deps
+        if not deps:
+            return np.zeros((0, 512), dtype=np.float32)
         env = os.environ.copy()
         env["PYTHONPATH"] = deps + os.pathsep + str(Path(__file__).resolve().parents[1])
         tmp_dir = Path(tempfile.mkdtemp(prefix="ace_"))
@@ -250,6 +265,35 @@ class IdentityScorer:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
             except Exception:
                 pass
+
+    def save_reference_features(self, path: Any, meta: Optional[Dict] = None) -> bool:
+        """Persist reference CCIP feats + ACE embs to npz so the repo can store numbers, not images."""
+        if self._ref_feat is None:
+            return False
+        arrays = {"ref_feat": np.asarray(self._ref_feat, dtype=np.float32)}
+        if self._ref_emb is not None and len(self._ref_emb):
+            arrays["ref_emb"] = np.asarray(self._ref_emb, dtype=np.float32)
+        if meta:
+            arrays["meta"] = np.asarray(json.dumps(meta, ensure_ascii=False))
+        np.savez(str(path), **arrays)
+        return True
+
+    def load_reference_features(self, path: Any) -> int:
+        """Load precomputed reference features from npz. Returns count (0 on failure)."""
+        if not self._load():
+            return 0
+        try:
+            d = np.load(str(path), allow_pickle=False)
+        except Exception:
+            return 0
+        if "ref_feat" not in d:
+            return 0
+        self._ref_feat = np.asarray(d["ref_feat"], dtype=np.float32)
+        self._ref_n = int(self._ref_feat.shape[0])
+        self._ref_emb = np.asarray(d["ref_emb"], dtype=np.float32) if "ref_emb" in d else None
+        if self._ref_emb is not None:
+            self._try_ace()  # set _ace_deps so ACE cos can be computed against loaded embs
+        return self._ref_n
 
     def set_reference(self, crops: List[str]) -> int:
         """Compute reference CCIP features (and ACE embeddings if available). Returns count."""

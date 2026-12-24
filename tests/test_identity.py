@@ -75,3 +75,43 @@ def test_identity_not_in_ensemble_avg(tmp_path):
     assert "avg_score" in out.columns
     assert "identity_distance_norm" not in out.columns
     assert "identity_verdict_norm" not in out.columns
+
+
+def test_reference_features_npz_roundtrip(tmp_path, monkeypatch):
+    """Reference features save to npz and load back without images (repo stores numbers)."""
+    sc = identity.IdentityScorer(models_dir="models")
+    sc._ref_feat = np.random.RandomState(0).rand(10, 768).astype(np.float32)
+    sc._ref_n = 10
+    sc._ref_emb = np.random.RandomState(1).rand(10, 512).astype(np.float32)
+    npz = tmp_path / "identity_reference.npz"
+    assert sc.save_reference_features(npz, meta={"good_folders": [516, 606], "n_ref": 10})
+
+    sc2 = identity.IdentityScorer(models_dir="models")
+    monkeypatch.setattr(sc2, "_load", lambda: True)  # skip real ONNX session load
+    assert sc2.load_reference_features(npz) == 10
+    assert sc2._ref_n == 10
+    np.testing.assert_allclose(sc2._ref_feat, sc._ref_feat)
+    np.testing.assert_allclose(sc2._ref_emb, sc._ref_emb)
+
+    d = np.load(str(npz), allow_pickle=False)
+    assert json.loads(str(d["meta"]))["good_folders"] == [516, 606]
+
+
+def test_attach_reference_dispatch(tmp_path, monkeypatch):
+    """attach_reference uses npz features for .npz paths, crops otherwise."""
+    calls = []
+
+    class Fake:
+        def load_reference_features(self, path):
+            calls.append(("npz", str(path)))
+            return 10
+
+        def set_reference(self, crops):
+            calls.append(("crops", list(crops)))
+            return len(crops)
+
+    assert identity.attach_reference(Fake(), Path("ref.npz")) == 10
+    crops_json = tmp_path / "ref.json"
+    crops_json.write_text(json.dumps({"reference_crops": ["a.png"]}), encoding="utf-8")
+    assert identity.attach_reference(Fake(), crops_json) == 1
+    assert calls[0][0] == "npz" and calls[1][0] == "crops"

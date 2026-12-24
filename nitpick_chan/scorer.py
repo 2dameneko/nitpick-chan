@@ -473,19 +473,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     identity_scorer = None
     if args.identity_reference:
-        ref_crops = identity.parse_reference(args.identity_reference)
         models_dir = args.identity_models_dir or Path("models")
         identity_scorer = identity.IdentityScorer(
             models_dir=str(models_dir),
             ccip_thr=args.identity_ccip_threshold,
             ace_thr=args.identity_ace_threshold,
         )
-        n_ref = identity_scorer.set_reference(ref_crops)
+        n_ref = identity.attach_reference(identity_scorer, args.identity_reference)
         if n_ref == 0:
             print("[Warn] identity reference empty or models missing; skipping identity scoring", file=sys.stderr)
             identity_scorer = None
         else:
-            print(f"Identity scorer ready: reference crops={n_ref}")
+            print(f"Identity scorer ready: reference items={n_ref}")
 
     def run_once(cur_files: List[Path], cur_prompts: List[str],
                  merge: Optional[tuple] = None) -> None:
