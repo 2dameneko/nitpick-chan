@@ -2,9 +2,9 @@
 Character identity similarity (separate axis, not an ensemble slot).
 
 Uses CCIP (anime character similarity, diff matrix lower=closer) on face crops detected by
-the anime face detector, against a user-provided reference set of crops. ACE (DINOv3 LoRA)
-cosine is optional (requires transformers 5.x with dinov3_vit). Verdicts: similar / doubtful /
-not_similar, with calibrated thresholds (CCIP 0.16, ACE 0.45 for this generator).
+the anime face detector, against a user-provided reference set of crops. Verdicts: similar /
+doubtful / not_similar, with a calibrated threshold (CCIP 0.16 for this generator).
+ACE (DINOv3 LoRA) was removed after calibration (balanced acc 0.819 vs CCIP 0.927).
 """
 
 import json
@@ -25,11 +25,8 @@ CCIP_REPO = "deepghs/ccip_onnx"
 CCIP_SUB = "ccip-caformer-24-randaug-pruned"
 DET_REPO = "deepghs/anime_face_detection"
 DET_SUB = "face_detect_v1.4_s"
-ACE_REPO = "Be-Un-Merre-Human/Anime-Character-Embedder"
-ACE_DIR = "anime_char_embedder"
 
 DEFAULT_CCIP_THR = 0.16
-DEFAULT_ACE_THR = 0.45
 DET_SIZE = 640
 MARGIN = 0.5
 MAX_CROP_SIDE = 512
@@ -40,15 +37,6 @@ def verdict_ccip(diff: float, thr: float = DEFAULT_CCIP_THR) -> str:
     if diff <= thr:
         return "similar"
     if diff <= 1.5 * thr:
-        return "doubtful"
-    return "not_similar"
-
-
-def verdict_ace(cos: float, thr: float = DEFAULT_ACE_THR) -> str:
-    """ACE cosine: higher = closer. similar >= thr, doubtful >= 0.6*thr, else not_similar."""
-    if cos >= thr:
-        return "similar"
-    if cos >= 0.6 * thr:
         return "doubtful"
     return "not_similar"
 
@@ -147,23 +135,17 @@ def detect_faces(sess: Any, img: Image.Image, det_size: int = DET_SIZE, margin: 
 
 
 class IdentityScorer:
-    """CCIP (+ optional ACE) identity scorer against a fixed reference crop set."""
+    """CCIP identity scorer against a fixed reference crop set."""
 
     def __init__(self, models_dir: Optional[str] = None, ccip_thr: float = DEFAULT_CCIP_THR,
-                 ace_thr: float = DEFAULT_ACE_THR, margin: float = MARGIN):
+                 margin: float = MARGIN):
         self.models_dir = Path(models_dir or "models")
         self.ccip_thr = float(ccip_thr)
-        self.ace_thr = float(ace_thr)
         self.margin = float(margin)
         self._feat_sess = None
         self._met_sess = None
         self._det_sess = None
-        self._ace_model = None
-        self._ace_cfg = None
-        self._ace_deps = None
-        self._ace_model_dir = None
         self._ref_feat = None
-        self._ref_emb = None
         self._ref_n = 0
 
     @staticmethod
@@ -216,96 +198,11 @@ class IdentityScorer:
                 pass
         return True
 
-    def _try_ace(self) -> bool:
-        """ACE (DINOv3 LoRA) requires transformers 5.x (dinov3_vit); main venv has 4.53.
-        Run ACE in a separate subprocess with PYTHONPATH=models/dinov3_deps so main venv stays
-        compatible with imscore models (SiglipVisionModel.vision_model). Model weights:
-        local models/anime_char_embedder overrides, otherwise HF cache."""
-        ace_dir = self.models_dir / ACE_DIR
-        if not (ace_dir / "config.json").exists():
-            snap = _hf_snapshot(ACE_REPO)
-            if snap is None:
-                return False
-            ace_dir = snap
-        deps_dir = self.models_dir / "dinov3_deps"
-        if not deps_dir.exists():
-            return False
-        self._ace_model_dir = str(ace_dir)
-        self._ace_deps = str(deps_dir)
-        return True
-
-    def _ace_emb(self, imgs: List[Image.Image], paths: Optional[List[str]] = None) -> np.ndarray:
-        """Compute ACE embeddings via subprocess (PYTHONPATH=dinov3_deps)."""
-        import os
-        import subprocess
-        import sys
-        import tempfile
-        deps = self._ace_deps
-        if not deps:
-            return np.zeros((0, 512), dtype=np.float32)
-        env = os.environ.copy()
-        env["PYTHONPATH"] = deps + os.pathsep + str(Path(__file__).resolve().parents[1])
-        if self._ace_model_dir:
-            env["NITPICK_ACE_DIR"] = self._ace_model_dir
-        tmp_dir = Path(tempfile.mkdtemp(prefix="ace_"))
-        try:
-            if paths is None:
-                paths = []
-                for i, im in enumerate(imgs):
-                    p = tmp_dir / f"c{i}.png"
-                    im.save(p, "PNG")
-                    paths.append(str(p))
-            paths_json = tmp_dir / "paths.json"
-            paths_json.write_text(json.dumps(paths), encoding="utf-8")
-            out_npy = tmp_dir / "embs.npy"
-            code = (
-                "import json, os, sys, numpy as np, torch\n"
-                "from PIL import Image\n"
-                "from transformers import AutoModel\n"
-                "ace_dir = os.environ.get('NITPICK_ACE_DIR', 'models/anime_char_embedder')\n"
-                "m = AutoModel.from_pretrained(ace_dir, trust_remote_code=True, local_files_only=True)\n"
-                "cfg = m.config\n"
-                "mean = torch.tensor(cfg.normalize_mean).view(3,1,1); std = torch.tensor(cfg.normalize_std).view(3,1,1)\n"
-                "paths = json.loads(open(sys.argv[1], encoding='utf-8').read())\n"
-                "tensors = []\n"
-                "for p in paths:\n"
-                "    im = Image.open(p).convert('RGB')\n"
-                "    w,h = im.size; sc = cfg.img_size/max(w,h); nw,nh = max(1,round(w*sc)), max(1,round(h*sc))\n"
-                "    im2 = im.resize((nw,nh), Image.Resampling.BICUBIC if sc>1 else Image.Resampling.BILINEAR)\n"
-                "    canvas = Image.new('RGB', (cfg.img_size, cfg.img_size), (cfg.letterbox_fill,)*3)\n"
-                "    canvas.paste(im2, ((cfg.img_size-nw)//2, (cfg.img_size-nh)//2))\n"
-                "    arr = np.asarray(canvas, dtype=np.float32)/255.0\n"
-                "    tensors.append((torch.from_numpy(arr.transpose(2,0,1))-mean)/std)\n"
-                "batch_t = torch.stack(tensors)\n"
-                "if torch.cuda.is_available(): m = m.to('cuda')\n"
-                "embs = []\n"
-                "for i in range(0, batch_t.shape[0], 32):\n"
-                "    batch = batch_t[i:i + 32]\n"
-                "    if torch.cuda.is_available(): batch = batch.to('cuda')\n"
-                "    with torch.no_grad(): embs.append(m(batch).detach().float().cpu())\n"
-                "embs = torch.cat(embs).numpy()\n"
-                "embs = embs/np.linalg.norm(embs, axis=1, keepdims=True)\n"
-                "np.save(sys.argv[2], embs)\n"
-            )
-            r = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(paths_json), str(out_npy)],
-                               env=env, capture_output=True, text=True, timeout=300)
-            if r.returncode != 0 or not out_npy.exists():
-                return np.zeros((0, 512), dtype=np.float32)
-            return np.load(out_npy)
-        finally:
-            try:
-                import shutil
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-            except Exception:
-                pass
-
     def save_reference_features(self, path: Any, meta: Optional[Dict] = None) -> bool:
-        """Persist reference CCIP feats + ACE embs to npz so the repo can store numbers, not images."""
+        """Persist reference CCIP feats to npz so the repo can store numbers, not images."""
         if self._ref_feat is None:
             return False
         arrays = {"ref_feat": np.asarray(self._ref_feat, dtype=np.float32)}
-        if self._ref_emb is not None and len(self._ref_emb):
-            arrays["ref_emb"] = np.asarray(self._ref_emb, dtype=np.float32)
         if meta:
             arrays["meta"] = np.asarray(json.dumps(meta, ensure_ascii=False))
         np.savez(str(path), **arrays)
@@ -323,13 +220,10 @@ class IdentityScorer:
             return 0
         self._ref_feat = np.asarray(d["ref_feat"], dtype=np.float32)
         self._ref_n = int(self._ref_feat.shape[0])
-        self._ref_emb = np.asarray(d["ref_emb"], dtype=np.float32) if "ref_emb" in d else None
-        if self._ref_emb is not None:
-            self._try_ace()  # set _ace_deps so ACE cos can be computed against loaded embs
         return self._ref_n
 
     def set_reference(self, crops: List[str]) -> int:
-        """Compute reference CCIP features (and ACE embeddings if available). Returns count."""
+        """Compute reference CCIP features. Returns count."""
         if not self._load():
             return 0
         imgs = []
@@ -345,14 +239,12 @@ class IdentityScorer:
         ref_feat, = self._feat_sess.run(["output"], {"input": data})
         self._ref_feat = ref_feat
         self._ref_n = ref_feat.shape[0]
-        if self._try_ace():
-            self._ref_emb = self._ace_emb(imgs, paths=crops)
         return self._ref_n
 
     def score_image(self, path: str) -> Dict[str, Any]:
-        """Score one image: detect faces, CCIP median diff and optional ACE cosine to reference."""
+        """Score one image: detect faces, CCIP median diff to reference."""
         out: Dict[str, Any] = {"identity_distance": float("nan"), "identity_verdict": "no_face",
-                               "identity_ace_cos": float("nan"), "face_count": 0}
+                               "face_count": 0}
         if self._ref_n == 0 or self._det_sess is None:
             return out
         try:
@@ -374,21 +266,12 @@ class IdentityScorer:
         best = float(np.min(med))
         out["identity_distance"] = best
         out["identity_verdict"] = verdict_ccip(best, self.ccip_thr)
-        if self._ref_emb is not None and self._ref_emb.shape[0] > 0:
-            emb = self._ace_emb(crops)
-            if emb.shape[0] > 0:
-                sim = emb @ self._ref_emb.T
-                cos = float(np.max(np.median(sim, axis=1)))
-                out["identity_ace_cos"] = cos
         return out
 
     def score_images(self, paths: List[str], progress_every: int = 25) -> List[Dict[str, Any]]:
-        """Batch scoring: ACE computed once for all crops in one subprocess call.
-        Prints progress every `progress_every` images (0 disables)."""
+        """Batch scoring. Prints progress every `progress_every` images (0 disables)."""
         import time
         outs = []
-        all_crops = []
-        crop_map = []
         t0 = time.time()
         for i, p in enumerate(paths):
             if progress_every and (i + 1) % progress_every == 0:
@@ -396,7 +279,7 @@ class IdentityScorer:
                 eta = el / (i + 1) * (len(paths) - i - 1)
                 print(f"  identity: {i + 1}/{len(paths)} ({el:.0f}s elapsed, ~{eta:.0f}s left)", flush=True)
             out = {"identity_distance": float("nan"), "identity_verdict": "no_face",
-                   "identity_ace_cos": float("nan"), "face_count": 0}
+                   "face_count": 0}
             outs.append(out)
             if self._ref_n == 0 or self._det_sess is None:
                 continue
@@ -419,17 +302,4 @@ class IdentityScorer:
             best = float(np.min(med))
             out["identity_distance"] = best
             out["identity_verdict"] = verdict_ccip(best, self.ccip_thr)
-            crop_map.append((len(outs) - 1, crops))
-            all_crops.extend(crops)
-        if self._ref_emb is not None and self._ref_emb.shape[0] > 0 and all_crops:
-            embs = self._ace_emb(all_crops)
-            if embs.shape[0] == len(all_crops):
-                pos = 0
-                for idx, crops in crop_map:
-                    n = len(crops)
-                    emb = embs[pos:pos + n]
-                    pos += n
-                    sim = emb @ self._ref_emb.T
-                    cos = float(np.max(np.median(sim, axis=1)))
-                    outs[idx]["identity_ace_cos"] = cos
         return outs

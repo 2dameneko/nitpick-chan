@@ -14,9 +14,6 @@ def test_verdict_thresholds():
     assert identity.verdict_ccip(0.10, 0.16) == "similar"
     assert identity.verdict_ccip(0.22, 0.16) == "doubtful"
     assert identity.verdict_ccip(0.30, 0.16) == "not_similar"
-    assert identity.verdict_ace(0.60, 0.45) == "similar"
-    assert identity.verdict_ace(0.30, 0.45) == "doubtful"
-    assert identity.verdict_ace(0.10, 0.45) == "not_similar"
 
 
 def test_parse_reference_list_and_dict(tmp_path):
@@ -43,10 +40,10 @@ def test_identity_columns_written_in_report(tmp_path):
     results = [
         {"file": str(tmp_path / "a.png"), "filename": "a.png", "prompt": "",
          "laion": 1.0, "identity_distance": 0.12, "identity_verdict": "similar",
-         "identity_ace_cos": 0.6, "face_count": 1},
+         "face_count": 1},
         {"file": str(tmp_path / "b.png"), "filename": "b.png", "prompt": "",
          "laion": 2.0, "identity_distance": float("nan"), "identity_verdict": "no_face",
-         "identity_ace_cos": float("nan"), "face_count": 0},
+         "face_count": 0},
     ]
     out_dir = tmp_path / "out"
     out_dir.mkdir()
@@ -82,7 +79,6 @@ def test_reference_features_npz_roundtrip(tmp_path, monkeypatch):
     sc = identity.IdentityScorer(models_dir="models")
     sc._ref_feat = np.random.RandomState(0).rand(10, 768).astype(np.float32)
     sc._ref_n = 10
-    sc._ref_emb = np.random.RandomState(1).rand(10, 512).astype(np.float32)
     npz = tmp_path / "identity_reference.npz"
     assert sc.save_reference_features(npz, meta={"good_folders": [516, 606], "n_ref": 10})
 
@@ -91,7 +87,6 @@ def test_reference_features_npz_roundtrip(tmp_path, monkeypatch):
     assert sc2.load_reference_features(npz) == 10
     assert sc2._ref_n == 10
     np.testing.assert_allclose(sc2._ref_feat, sc._ref_feat)
-    np.testing.assert_allclose(sc2._ref_emb, sc._ref_emb)
 
     d = np.load(str(npz), allow_pickle=False)
     assert json.loads(str(d["meta"]))["good_folders"] == [516, 606]

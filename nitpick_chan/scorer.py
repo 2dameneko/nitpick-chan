@@ -83,11 +83,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--calibration-file", type=Path, default=None, help="Calibration JSON produced by eval_scorer.py")
     p.add_argument("--html-report", action="store_true", help="Write an HTML report with thumbnails and score stats")
     p.add_argument("--identity-reference", type=Path, default=None,
-                   help="JSON with reference face crops for character identity similarity (separate axis)")
+                   help="JSON with reference face crops or npz with precomputed features (separate axis)")
     p.add_argument("--identity-models-dir", type=Path, default=None,
-                   help="Directory with CCIP/detector/ACE models (default: models)")
+                   help="Directory with CCIP/detector models (default: models; missing files auto-download from HF)")
     p.add_argument("--identity-ccip-threshold", type=float, default=0.16)
-    p.add_argument("--identity-ace-threshold", type=float, default=0.45)
     p.add_argument("--watch", action="store_true", help="Watch input directory and score new images incrementally")
     p.add_argument("--watch-interval", type=float, default=5.0, help="Watch polling interval in seconds")
     p.add_argument("--watch-max-runs", type=int, default=None, help="Stop watch loop after N scoring runs (for tests)")
@@ -485,7 +484,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         identity_scorer = identity.IdentityScorer(
             models_dir=str(models_dir),
             ccip_thr=args.identity_ccip_threshold,
-            ace_thr=args.identity_ace_threshold,
         )
         n_ref = identity.attach_reference(identity_scorer, args.identity_reference)
         if n_ref == 0:
@@ -506,7 +504,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             for row, id_out in zip(results, id_outs):
                 row["identity_distance"] = id_out["identity_distance"]
                 row["identity_verdict"] = id_out["identity_verdict"]
-                row["identity_ace_cos"] = id_out["identity_ace_cos"]
                 row["face_count"] = id_out["face_count"]
         if args.dry_run:
             print("\nDry run: skipping output writing.")

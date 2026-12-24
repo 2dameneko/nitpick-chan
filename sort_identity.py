@@ -2,8 +2,7 @@
 """Sort images by character identity similarity (CCIP diff to reference) into 10 tiers.
 
 Higher tier number = MORE similar to the character reference (identity_10 = best, like aesthetic
-tiers); lower = less similar. Images with no face or NaN distance go to no_face/. Optional ACE
-cosine is reported alongside.
+tiers); lower = less similar. Images with no face or NaN distance go to no_face/.
 """
 import argparse
 import json
@@ -26,7 +25,6 @@ def main(argv=None):
     p.add_argument("--reference", type=Path, required=True, help="JSON with reference_crops")
     p.add_argument("--models-dir", type=Path, default=Path("models"))
     p.add_argument("--ccip-threshold", type=float, default=0.16)
-    p.add_argument("--ace-threshold", type=float, default=0.45)
     p.add_argument("--clustering", choices=["jenks", "percentile", "kmeans", "gmm"], default="jenks")
     p.add_argument("--copy-mode", choices=["copy", "move", "link"], default="copy")
     p.add_argument("--seed", type=int, default=42)
@@ -43,7 +41,7 @@ def main(argv=None):
 
     ref_crops = args.reference
     scorer = identity.IdentityScorer(models_dir=str(args.models_dir),
-                                     ccip_thr=args.ccip_threshold, ace_thr=args.ace_threshold)
+                                     ccip_thr=args.ccip_threshold)
     n_ref = identity.attach_reference(scorer, ref_crops)
     if n_ref == 0:
         print("[Error] identity reference empty or models missing.", file=sys.stderr)
