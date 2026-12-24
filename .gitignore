@@ -6,10 +6,6 @@
 !.git/
 !tests/
 !tests/**
-!nitpick_chan/
-!nitpick_chan/**
-!standalone/
-!standalone/**
 
 # ==========================================
 # 2. Ignore ALL graphic/image files
@@ -54,19 +50,3 @@ htmlcov/
 
 # Local-only planning/results notes (never committed)
 PLAN.md
-
-# Local-only convenience wrappers (aesthetic/ensemble_top4/ensemble_top5/
-# neko_muon_2d, install and train wrappers are the tracked set)
-/score_by_neko_adam.bat
-/score_by_neko_muon.bat
-/score_by_neko_muon_2a.bat
-/score_by_neko_muon_2c.bat
-/score_by_neko_muon_old.bat
-/scoreby_by_neko_pickcore.bat
-/score_by_ava_siglip.bat
-/start_all.bat
-/start_ava_siglip.bat
-/start_bal.bat
-/start_comp.bat
-/start_pickscore.bat
-/start_pref.bat
