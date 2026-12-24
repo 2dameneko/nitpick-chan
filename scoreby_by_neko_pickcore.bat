@@ -2,6 +2,7 @@
 cd /d "%~dp0"
 set CUDA_VISIBLE_DEVICES=0
 set "PY=venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" set "PY=python"
 "%PY%" nitpick-chan.py %1 --output "%~dp0%~n1_neko_scored" --tiers 10 --batch-size 32 --models neko_pickscore
 if errorlevel 1 (
