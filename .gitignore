@@ -3,8 +3,10 @@
 # (Covers datasets, outputs, hierarchies, venv, etc.)
 # ==========================================
 */
-!.git/
+!nitpick_chan/
+!nitpick_chan/**
 !references/
+!references/**
 !tests/
 !tests/**
 
