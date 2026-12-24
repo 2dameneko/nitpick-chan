@@ -4,7 +4,7 @@
 Images stay local (datasets/ is gitignored); the npz holds CCIP feats (~30 KB)
 and is committed under references/. Identity scoring then works without the reference crop
 images. Rebuild after re-marking good folders:
-    python make_identity_reference.py --crops-json datasets/my_dataset/identity_reference.json \
+    python make_identity_reference.py --crops-json datasets/my_character/identity_reference.json \
         --out references/identity_reference.npz
 """
 import argparse
