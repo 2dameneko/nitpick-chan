@@ -163,7 +163,9 @@ class IdentityScorer:
         if not feat_path.exists() or not met_path.exists() or not det_path.exists():
             return False
         # GPU first (onnxruntime-gpu), automatic CPU fallback if CUDA EP unavailable.
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        # kSameAsRequested arena + limited cuDNN workspace keep VRAM low.
+        cuda_opts = {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_use_max_workspace": "0"}
+        providers = [("CUDAExecutionProvider", cuda_opts), "CPUExecutionProvider"]
         self._feat_sess = ort.InferenceSession(str(feat_path), providers=providers)
         self._met_sess = ort.InferenceSession(str(met_path), providers=providers)
         self._det_sess = ort.InferenceSession(str(det_path), providers=providers)
@@ -226,10 +228,14 @@ class IdentityScorer:
                 "    canvas.paste(im2, ((cfg.img_size-nw)//2, (cfg.img_size-nh)//2))\n"
                 "    arr = np.asarray(canvas, dtype=np.float32)/255.0\n"
                 "    tensors.append((torch.from_numpy(arr.transpose(2,0,1))-mean)/std)\n"
-                "batch = torch.stack(tensors)\n"
-                "if torch.cuda.is_available(): batch = batch.to('cuda'); m = m.to('cuda')\n"
-                "with torch.no_grad(): embs = m(batch)\n"
-                "embs = embs.detach().float().cpu().numpy()\n"
+                "batch_t = torch.stack(tensors)\n"
+                "if torch.cuda.is_available(): m = m.to('cuda')\n"
+                "embs = []\n"
+                "for i in range(0, batch_t.shape[0], 32):\n"
+                "    batch = batch_t[i:i + 32]\n"
+                "    if torch.cuda.is_available(): batch = batch.to('cuda')\n"
+                "    with torch.no_grad(): embs.append(m(batch).detach().float().cpu())\n"
+                "embs = torch.cat(embs).numpy()\n"
                 "embs = embs/np.linalg.norm(embs, axis=1, keepdims=True)\n"
                 "np.save(sys.argv[2], embs)\n"
             )

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Sort images by character identity similarity (CCIP diff to reference) into 10 tiers.
 
-Tier 1 = most similar to the character reference; higher tiers = less similar; images with no
-face or NaN distance go to a separate folder. Optional ACE cosine is reported alongside.
+Higher tier number = MORE similar to the character reference (identity_10 = best, like aesthetic
+tiers); lower = less similar. Images with no face or NaN distance go to no_face/. Optional ACE
+cosine is reported alongside.
 """
 import argparse
 import json
@@ -65,6 +66,8 @@ def main(argv=None):
         return 0
     boundaries, effective = reporting.clustering.compute_boundaries(
         finite, args.tiers, args.clustering, args.seed)
+
+    # tier index: lower distance = lower tier index; inverted below so HIGHER folder number = more similar
     tier_indices = reporting.clustering.assign_tiers(
         [float(x) if pd.notna(x) else np.nan for x in df["identity_distance"]], boundaries, effective)
     hdir = output_dir / "identity_tiers"
@@ -74,7 +77,7 @@ def main(argv=None):
         if ti is None or ti < 0 or (isinstance(ti, float) and np.isnan(ti)):
             ddir = output_dir / "no_face"
         else:
-            ddir = hdir / f"identity_{int(ti) + 1:02d}"
+            ddir = hdir / f"identity_{effective - int(ti):02d}"
         ddir.mkdir(parents=True, exist_ok=True)
         dest = ddir / src.name
         c = 1
